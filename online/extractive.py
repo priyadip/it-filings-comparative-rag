@@ -17,12 +17,17 @@ compares - it is labelled as extractive wherever it is shown, so nobody
 mistakes a quoted sentence for an analysis.
 """
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bm25 import tokenize  # noqa: E402
+from offline.bm25 import tokenize
 
 NUM_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 ASKS_NUMBER = re.compile(

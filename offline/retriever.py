@@ -18,6 +18,12 @@ The maximum cross-encoder logit is kept and returned: it is the abstention
 signal used by the answerer ("not found in the reports").
 """
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):          # allow `python offline/ingest.py`
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import itertools
 import json
 import math
@@ -28,12 +34,11 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from config import (CAND_PER_BRANCH, CHUNKS_JSONL, COMPANIES, COMPANY_ALIASES,  # noqa: E402
-                    CONTEXT_TOP, EMB_NPY, EMBED_MODEL, RERANK_PER_BRANCH,
-                    RERANK_TOP, RRF_K)
-import embedder  # noqa: E402
-from bm25 import BM25  # noqa: E402
+from offline import embedder
+from offline.bm25 import BM25
+from offline.settings import (CAND_PER_BRANCH, CHUNKS_JSONL, COMPANIES,
+                              COMPANY_ALIASES, CONTEXT_TOP, EMBED_MODEL,
+                              RERANK_PER_BRANCH, RERANK_TOP, RRF_K, emb_path)
 
 
 # Annual-report vocabulary. Deterministic, no LLM call, no latency: the same
@@ -98,7 +103,7 @@ class Retriever:
 
         self.bm25 = BM25([c["embed_text"] for c in self.chunks]) if use_bm25 else None
         if use_dense:
-            path = Path(str(EMB_NPY).format(model=embed_model))
+            path = emb_path(embed_model)
             if not path.exists():
                 raise FileNotFoundError(f"missing dense index {path}; run src/index_build.py")
             self.emb = np.load(path)
@@ -322,7 +327,9 @@ def citation_of(chunk: dict) -> str:
 
 if __name__ == "__main__":
     r = Retriever()
-    q = " ".join(sys.argv[1:]) or "Compare attrition rate of Infosys, Wipro and HCLTech"
+    q = " ".join(sys.argv[1:]) or (
+        "Compare attrition rate of " + ", ".join(COMPANIES[:2]) + " and " + COMPANIES[2]
+        if len(COMPANIES) >= 3 else f"attrition rate of {COMPANIES[0]}")
     res, diag = r.search(q)
     print(f"\nQ: {q}\ndiag={diag}\n")
     for c in res:

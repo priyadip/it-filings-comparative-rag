@@ -1,0 +1,300 @@
+_comment: Guardrail parameters. The runtime guards live in online/guards.py because they must execute
+  on every query; their test suites live in online/eval/. Thresholds and word lists are data, so they
+  live here.
+abstain:
+  rerank_logit_threshold: -2.0
+  _note: 'Deliberately permissive. Calibration over the whole gold set showed the answerable (+0.24..+7.93)
+    and unanswerable (-0.47..+4.08) score ranges OVERLAP: ''What was TCS revenue in FY2026?'' scores +4.08,
+    higher than 8 of 15 answerable questions. No threshold separates them, so scope guards and quote verification
+    carry the refusal logic.'
+quote_verification:
+  min_quote_chars: 6
+  token_overlap_threshold: 0.75
+  _note: Overlap guards WORDING only; every number in a quote must also appear on the cited page, which
+    is enforced absolutely and separately.
+period:
+  min_fiscal_year: 2021
+  max_fiscal_year: 2026
+  _note: FY2026 plus FY2025 comparatives are in scope, but several reports print multi-year tables, so
+    the window is generous to avoid refusing a legitimate multi-year question.
+scope:
+  _note: 'ALLOWLIST, not a blocklist. The corpus defines what is in scope: the companies in config/sources.yaml
+    and their aliases. Any organisation named in a question that is not one of them is out of scope. A
+    list of competitors would be both incomplete (whatever is not listed slips through) and actively wrong
+    once a report is ADDED - adding TCS''s report would leave ''TCS'' blocked. No company name appears
+    here or anywhere in the code.'
+  mode: allowlist
+  non_entity_terms:
+  - what
+  - when
+  - where
+  - which
+  - who
+  - whom
+  - whose
+  - why
+  - how
+  - compare
+  - does
+  - did
+  - do
+  - is
+  - are
+  - was
+  - were
+  - has
+  - have
+  - the
+  - a
+  - an
+  - and
+  - or
+  - of
+  - in
+  - for
+  - at
+  - 'on'
+  - by
+  - to
+  - from
+  - its
+  - their
+  - his
+  - her
+  - between
+  - across
+  - versus
+  - vs
+  - january
+  - february
+  - march
+  - april
+  - may
+  - june
+  - july
+  - august
+  - september
+  - october
+  - november
+  - december
+  - fy
+  - q1
+  - q2
+  - q3
+  - q4
+  - year
+  - years
+  - quarter
+  - annual
+  - fiscal
+  - ltm
+  - yoy
+  - cagr
+  - india
+  - indian
+  - america
+  - american
+  - north america
+  - south america
+  - europe
+  - european
+  - asia
+  - apac
+  - emea
+  - uk
+  - united kingdom
+  - us
+  - usa
+  - united states
+  - japan
+  - china
+  - australia
+  - africa
+  - middle east
+  - rest of the world
+  - row
+  - nse
+  - bse
+  - global
+  - ind as
+  - ifrs
+  - gaap
+  - brsr
+  - esg
+  - sebi
+  - mca
+  - annual report
+  - integrated annual report
+  - board
+  - board of directors
+  - directors
+  - ceo
+  - cfo
+  - cto
+  - coo
+  - md
+  - chairman
+  - chairperson
+  - auditor
+  - auditors
+  - management
+  - discussion
+  - analysis
+  - mda
+  - notes
+  - statement
+  - statements
+  - balance sheet
+  - profit
+  - loss
+  - ebit
+  - ebitda
+  - pat
+  - eps
+  - roic
+  - capex
+  - opex
+  - revenue
+  - margin
+  - attrition
+  - headcount
+  - employees
+  - workforce
+  - consolidated
+  - standalone
+  - segment
+  - geography
+  - vertical
+  - risk
+  - risks
+  - dividend
+  - shareholders
+  - equity
+  - assets
+  - liabilities
+  - inr
+  - usd
+  - eur
+  - gbp
+  - rs
+  - crore
+  - crores
+  - lakh
+  - million
+  - millions
+  - billion
+  - bn
+  - mn
+  - ai
+  - genai
+  - generative ai
+  - artificial intelligence
+  - it
+  - it services
+  - cloud
+  - saas
+  - erp
+  - r&d
+  - erd
+  - ers
+  - bpo
+  - bpm
+  - gcc
+  - sdlc
+  - api
+  - ml
+  - llm
+  - should
+  - shall
+  - would
+  - could
+  - can
+  - must
+  - i
+  - we
+  - you
+  - many
+  - much
+  - say
+  - says
+  - said
+  - tell
+  - about
+  - identify
+  - identifies
+  - describe
+  - describes
+  - report
+  - reports
+  - reported
+  - state
+  - states
+  - disclose
+  - discloses
+  - give
+  - list
+  - show
+  - explain
+  - buy
+  - sell
+  - hold
+  - stock
+  - stocks
+  - share
+  - shares
+  - price
+  - prices
+  - levels
+  - current
+  - target
+  - invest
+  - investment
+  - investments
+  - north
+  - south
+  - east
+  - west
+  - rest
+  - world
+  - worldwide
+  - domestic
+  - offshore
+  - onshore
+  - limited
+  - ltd
+  - inc
+  - plc
+  - llp
+  - corp
+  - corporation
+  - company
+  - companies
+  - group
+  - holdings
+  - services
+  - technologies
+  - technology
+  - solutions
+  - systems
+  - consulting
+  - consultancy
+  - software
+  - labs
+  - total
+  - number
+  - rate
+  - rates
+  - growth
+  - value
+  - figure
+  - figures
+  - per
+  - than
+  - each
+  - both
+  - all
+  - any
+  - other
+  - same
+  - latest
+  - end

@@ -267,3 +267,62 @@ hypothetical.
     prevent. Anyone running `python src/llm.py` as a health check would have
     concluded the pipeline was wrong. Replaced with a connectivity and
     schema-validation check that asserts the quote is correctly grounded.
+
+## Restructure: offline / online / ui
+
+27. **A blocklist of competitors was the wrong design.**
+    Scope was first enforced with `out_of_scope_companies`, a hand-written list
+    of ~28 peers (TCS, Accenture, Cognizant, ...). Wrong twice over:
+      * it can never be complete — any peer not on the list walks straight
+        through the guard;
+      * it inverts the moment the corpus grows. Add TCS's annual report to
+        `DOCs/` and "TCS" is still on the blocklist, so the system would refuse
+        questions about a report it now holds.
+    Replaced with an **allowlist**: the source register defines what is in
+    scope, and any organisation-shaped span in a question that is not one of
+    those companies or their aliases is out of scope. Detection uses a
+    capitalised-span pattern minus a *generic* report/finance/geography
+    vocabulary (273 words in `config/guardrails.yaml`, no company names), so it
+    catches names it has never been told about — verified on "Acme
+    Technologies", "Globex Consulting", "Initech", "Cognizant", "Tata
+    Consultancy Services" — with **0 false positives** across all 15 answerable
+    gold questions, and without mistaking "Ind AS", "North America", "Board of
+    Directors" or "Management Discussion and Analysis" for a company.
+    Two false positives had to be fixed on the way: "Should I" (missing modal
+    and pronoun terms) and "North America And Europe" (a span joining two
+    multi-word generic phrases, now stripped longest-first before the
+    word-level check).
+
+28. **A standalone figure was presented as consolidated — a 20% misstatement.**
+    Asked to compare three companies, the answerer cited Infosys PDF p.254 and
+    reported ₹1,48,819 crore *as consolidated*. That is the **standalone**
+    figure; consolidated is ₹1,78,650 crore. The quote was verbatim and the
+    digits were on the page, so V1 and V2 both passed — this is precisely the
+    limitation already documented ("verification proves a number is printed on
+    the cited page, not that it is the right *concept*").
+    Root cause was identical to the earlier unit bug: the page declares
+    "standalone" and says "the Company" nine times, but the chunk carrying the
+    number contained no scope word at all. Fixed structurally —
+    `chunker.scope_declaration()` attaches the page's statement scope to every
+    table chunk, using the running header
+    ("Notes to the Consolidated Financial Statements",
+    "STANDALONE FINANCIAL STATEMENT UNDER IND AS") and falling back to the
+    Indian reporting convention that "the Company" is the standalone entity and
+    "the Group" the consolidated one. **11/11 correct** on the statement pages
+    checked, and the same comparison now returns ₹1,78,650 crore for Infosys.
+
+29. **The Qwen3 index was not actually L2-normalised.**
+    `normalize_embeddings=True` left |norm-1| up to 3.9e-3, which quietly breaks
+    the "cosine == dot product" assumption the whole dense path rests on. Caught
+    by a new offline guardrail, not by inspection. `embedder.l2_normalise()` now
+    forces exact unit norms regardless of a model's pooling behaviour, and both
+    existing indexes were renormalised in place rather than rebuilt.
+
+30. **My own unit guardrail over-matched, twice.**
+    First it flagged every chunk containing "revenue from operations" (79%
+    pass), sweeping in auditor-report indexes and tables of contents. Narrowed
+    to chunks that state an actual grouped amount — still 79%, because the BRSR
+    sustainability tables use revenue as the *denominator* of an energy, water
+    or waste intensity ratio and correctly carry GJ or kilolitres instead of a
+    currency. Excluding that context took it to **29/29**. A guardrail whose
+    scope is wrong teaches you to ignore it, which is worse than not having it.

@@ -1,0 +1,82 @@
+_comment: 'Source register: title, fiscal year, URL and download date for every report in scope. This
+  file IS the corpus definition - the retriever and the answerer never read anything outside it, which
+  is what makes ''grounded solely in the annual reports'' enforceable.'
+sources:
+- company: HCLTech
+  ticker: HCLTECH
+  file: hcl_tech-annual-report-2025-26.pdf
+  report_title: HCLTech Integrated Annual Report 2025-26
+  fiscal_year: FY2026
+  fy_end: '2026-03-31'
+  url: https://www.hcltech.com/investors/annual-reports
+  downloaded: '2026-12-01'
+  reporting_currency: INR crore / USD mn
+  inr_unit: INR crore
+- company: Infosys
+  ticker: INFY
+  file: infosys-ar-26.pdf
+  report_title: Infosys Integrated Annual Report 2025-26
+  fiscal_year: FY2026
+  fy_end: '2026-03-31'
+  url: https://www.infosys.com/investors/reports-filings/annual-report.html
+  downloaded: '2026-12-01'
+  reporting_currency: INR crore / USD mn
+  inr_unit: INR crore
+- company: LTIMindtree
+  ticker: LTIM
+  file: ltm-limited-ir-2025-26.pdf
+  report_title: LTIMindtree Integrated Annual Report 2025-26
+  fiscal_year: FY2026
+  fy_end: '2026-03-31'
+  url: https://www.ltimindtree.com/investors/financial-information/
+  downloaded: '2026-12-01'
+  reporting_currency: INR million / USD mn
+  inr_unit: INR million
+- company: Tech Mahindra
+  ticker: TECHM
+  file: tech_mahindra-tml-integrated-annual-report-fy-2025-2026.pdf
+  report_title: Tech Mahindra Integrated Annual Report FY2025-26
+  fiscal_year: FY2026
+  fy_end: '2026-03-31'
+  url: https://www.techmahindra.com/investors/financial-and-annual-reports/
+  downloaded: '2026-12-01'
+  reporting_currency: INR crore / USD mn
+  inr_unit: INR million
+- company: Wipro
+  ticker: WIPRO
+  file: wipro-Integrated-annual-report-2025-26.pdf
+  report_title: Wipro Integrated Annual Report 2025-26
+  fiscal_year: FY2026
+  fy_end: '2026-03-31'
+  url: https://www.wipro.com/investors/
+  downloaded: '2026-12-01'
+  reporting_currency: INR million / USD mn
+  inr_unit: INR million
+aliases:
+  HCLTech:
+  - hcltech
+  - hcl tech
+  - hcl technologies
+  - hcl
+  - hcltech's
+  Infosys:
+  - infosys
+  - infy
+  - infosys'
+  - infosys's
+  LTIMindtree:
+  - ltimindtree
+  - ltim
+  - lti mindtree
+  - l&t infotech
+  - mindtree
+  - ltimindtree's
+  Tech Mahindra:
+  - tech mahindra
+  - techm
+  - tech m
+  - mahindra
+  - tech mahindra's
+  Wipro:
+  - wipro
+  - wipro's

@@ -16,34 +16,59 @@ import plotly.express as px
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src"))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-from config import (ABSTAIN_RERANK_SCORE, COMPANIES, CONTEXT_TOP, EMB_NPY,  # noqa: E402
-                    EMBED_MODEL, EMBED_MODELS, GEMINI_MODEL, GROQ_MODEL,
-                    METRICS_CSV, RERANKER, SOURCES)
-import answer as answer_mod  # noqa: E402
-from answer import answer_question  # noqa: E402
-from metrics_extract import METRICS  # noqa: E402
-from retriever import Retriever  # noqa: E402
+from offline.retriever import Retriever  # noqa: E402
+from offline.settings import (COMPANIES, CONTEXT_TOP, EMBED_MODEL,  # noqa: E402
+                              METRICS_CSV, RERANKER, SOURCES,
+                              available_embed_models)
+from online import answer as answer_mod  # noqa: E402
+from online.answer import answer_question  # noqa: E402
+from online.client import describe_providers  # noqa: E402
+from online.metrics_extract import METRICS  # noqa: E402
+from online.settings import ABSTAIN_RERANK_SCORE, ORDER, PROVIDERS  # noqa: E402
 
 st.set_page_config(page_title="Indian IT Annual Reports — grounded comparison",
                    page_icon="📊", layout="wide")
 
-SAMPLES_ANSWERABLE = [
-    "Compare the FY2026 revenue from operations of Infosys, Wipro and HCLTech.",
-    "What attrition rate does each of Infosys, LTIMindtree and Tech Mahindra report for FY2026?",
-    "How many employees did HCLTech have at the end of FY2026?",
-    "What does Wipro's annual report say about its investments in AI?",
-    "What are the principal risks Tech Mahindra identifies in its annual report?",
-]
-SAMPLES_UNANSWERABLE = [
-    "What was TCS's revenue from operations in FY2026?",
-    "How many employees does Accenture have?",
-    "What will Infosys's share price be in December 2027?",
-    "What was Infosys's revenue from operations in FY2010?",
-    "What did brokerage analysts say about Wipro's quarterly results?",
-    "Should I buy HCLTech stock at current levels?",
-]
+# Example questions are BUILT from the source register, never hard-coded, so
+# adding a report to config/sources.yaml changes the demo set automatically and
+# no example can go stale or name a company that is no longer in scope.
+def _samples_answerable() -> list[str]:
+    cos = COMPANIES
+    three = ", ".join(cos[:2]) + " and " + cos[2] if len(cos) >= 3 else ", ".join(cos)
+    out = [f"Compare the FY2026 revenue from operations of {three}."]
+    if len(cos) >= 3:
+        tail = ", ".join(cos[-3:-1]) + " and " + cos[-1]
+        out.append(f"What attrition rate does each of {tail} report for FY2026?")
+    out += [
+        f"How many employees did {cos[0]} have at the end of FY2026?",
+        f"What does {cos[-1]}'s annual report say about its investments in AI?",
+        f"What are the principal risks {cos[min(3, len(cos) - 1)]} identifies in its annual report?",
+    ]
+    return out
+
+
+def _samples_unanswerable() -> list[str]:
+    """Out-of-scope by construction: a peer not in the corpus, plus the three
+    categories the brief rules out (prediction, outside commentary, advice) and
+    a period the reports cannot cover."""
+    # A deliberately fictional peer: the scope guard is an allowlist, so ANY
+    # company outside the register is refused and no real peer needs naming here.
+    me = COMPANIES[0]
+    return [
+        "What was Acme Technologies' revenue from operations in FY2026?",
+        "How many employees does Globex Consulting have?",
+        f"What will {me}'s share price be in December 2027?",
+        f"What was {me}'s revenue from operations in FY2010?",
+        f"What did brokerage analysts say about {COMPANIES[-1]}'s quarterly results?",
+        f"Should I buy {me} stock at current levels?",
+    ]
+
+
+SAMPLES_ANSWERABLE = _samples_answerable()
+SAMPLES_UNANSWERABLE = _samples_unanswerable()
 
 
 @st.cache_resource(show_spinner="Loading index (BM25 + dense + reranker)…")
@@ -58,15 +83,10 @@ def get_metrics() -> pd.DataFrame:
     return pd.read_csv(METRICS_CSV)
 
 
-def available_models() -> list[str]:
-    got = [m for m in EMBED_MODELS if Path(str(EMB_NPY).format(model=m)).exists()]
-    return got or [EMBED_MODEL]
-
-
 # ----------------------------------------------------------------------- sidebar
 with st.sidebar:
     st.header("Configuration")
-    models = available_models()
+    models = available_embed_models()
     model = st.selectbox("Embedding model (dense retriever)", models,
                          index=models.index(EMBED_MODEL) if EMBED_MODEL in models else 0)
     top_k = st.slider("Passages shown to the LLM", 3, 16, CONTEXT_TOP)
@@ -76,8 +96,14 @@ with st.sidebar:
     answer_mod.ABSTAIN_RERANK_SCORE = thresh
 
     st.divider()
-    st.caption("**Retrieval** runs locally (BM25 from scratch + dense + cross-encoder). "
-               f"**Generation**: `{GROQ_MODEL}` with `{GEMINI_MODEL}` as automatic fallback.")
+    st.caption("**Retrieval** runs locally: BM25 written from scratch + a dense index + a "
+               "cross-encoder. No embedding API is on the query path, so retrieval keeps "
+               "working when a quota does not.")
+    st.markdown("**Generation providers** (from `config/providers.yaml`)")
+    st.code(describe_providers(), language="text")
+    st.caption("Provider-independent: every call goes through LiteLLM, so Groq, Google AI "
+               "Studio, NVIDIA NIM, OpenRouter or a local model are all one YAML entry. "
+               "`local` needs no key and no quota.")
     st.divider()
     st.subheader("Source register")
     st.dataframe(
@@ -230,11 +256,18 @@ with tab_qa:
 # -------------------------------------------------------------------- evidence
 with tab_ev:
     st.markdown("#### Retrieval design, measured")
-    rp = ROOT / "eval" / "RESULTS.md"
-    if rp.exists():
-        st.markdown(rp.read_text())
-    else:
-        st.info("Run `python eval/run_eval.py` to produce the ablation and refusal scores.")
+    for label, rp, cmd in [
+        ("Offline — retrieval ablation", ROOT / "offline" / "eval" / "RESULTS.md",
+         "python offline/eval/run_retrieval_eval.py"),
+        ("Online — grounding, citations, refusals", ROOT / "online" / "eval" / "RESULTS.md",
+         "python online/eval/run_answer_eval.py"),
+    ]:
+        st.markdown(f"##### {label}")
+        if rp.exists():
+            st.markdown(rp.read_text())
+        else:
+            st.info(f"Not generated yet — run `{cmd}`")
+        st.divider()
     st.divider()
     st.markdown("#### Corpus")
     pages = ROOT / "data" / "pages.jsonl"

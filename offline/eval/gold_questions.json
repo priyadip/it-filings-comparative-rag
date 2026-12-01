@@ -26,7 +26,10 @@
       "expect_contains": [
         "130,144"
       ],
-      "truth": "INR 130,144 crore consolidated (FY25: 117,055), +11.2%"
+      "truth": "INR 130,144 crore consolidated (FY25: 117,055), +11.2%",
+      "anchors": {
+        "HCLTech": "130,144"
+      }
     },
     {
       "id": "A2",
@@ -47,7 +50,10 @@
       "expect_contains": [
         "1,78,650"
       ],
-      "truth": "INR 1,78,650 crore consolidated (standalone 1,48,819)"
+      "truth": "INR 1,78,650 crore consolidated (standalone 1,48,819)",
+      "anchors": {
+        "Infosys": "1,78,650"
+      }
     },
     {
       "id": "A3",
@@ -75,7 +81,10 @@
       "expect_contains": [
         "423,076"
       ],
-      "truth": "INR 423,076 million consolidated (FY25: 380,081)"
+      "truth": "INR 423,076 million consolidated (FY25: 380,081)",
+      "anchors": {
+        "LTIMindtree": "423,076"
+      }
     },
     {
       "id": "A4",
@@ -94,7 +103,10 @@
       "expect_contains": [
         "926,240"
       ],
-      "truth": "INR 926,240 million consolidated (standalone 713,451)"
+      "truth": "INR 926,240 million consolidated (standalone 713,451)",
+      "anchors": {
+        "Wipro": "926,240"
+      }
     },
     {
       "id": "A5",
@@ -115,7 +127,10 @@
       "expect_contains": [
         "568,154"
       ],
-      "truth": "INR 568,154 million consolidated, +7.2% (standalone 489,270)"
+      "truth": "INR 568,154 million consolidated, +7.2% (standalone 489,270)",
+      "anchors": {
+        "Tech Mahindra": "568,154"
+      }
     },
     {
       "id": "A6",
@@ -164,7 +179,12 @@
         "926,240",
         "130,144"
       ],
-      "truth": "Infosys 1,78,650 INR crore; Wipro 926,240 INR million; HCLTech 130,144 INR crore - units differ and must be flagged or normalised"
+      "truth": "Infosys 1,78,650 INR crore; Wipro 926,240 INR million; HCLTech 130,144 INR crore - units differ and must be flagged or normalised",
+      "anchors": {
+        "Infosys": "1,78,650",
+        "Wipro": "926,240",
+        "HCLTech": "130,144"
+      }
     },
     {
       "id": "A7",
@@ -179,7 +199,10 @@
       "expect_contains": [
         "12.5"
       ],
-      "truth": "12.5% IT services voluntary / LTM attrition"
+      "truth": "12.5% IT services voluntary / LTM attrition",
+      "anchors": {
+        "HCLTech": "12.5"
+      }
     },
     {
       "id": "A8",
@@ -197,7 +220,10 @@
       "expect_contains": [
         "12.1"
       ],
-      "truth": "12.1% LTM voluntary attrition for IT employees (FY25: 11.8%)"
+      "truth": "12.1% LTM voluntary attrition for IT employees (FY25: 11.8%)",
+      "anchors": {
+        "Tech Mahindra": "12.1"
+      }
     },
     {
       "id": "A9",
@@ -217,7 +243,10 @@
         "13.3",
         "14.4"
       ],
-      "truth": "13.3% in FY26, down from 14.4% in FY25"
+      "truth": "13.3% in FY26, down from 14.4% in FY25",
+      "anchors": {
+        "LTIMindtree": "13.3"
+      }
     },
     {
       "id": "A10",
@@ -234,7 +263,10 @@
       "expect_contains": [
         "147,623"
       ],
-      "truth": "147,623 (vs 148,731 as on March 31, 2025)"
+      "truth": "147,623 (vs 148,731 as on March 31, 2025)",
+      "anchors": {
+        "Tech Mahindra": "147,623"
+      }
     },
     {
       "id": "A11",
@@ -255,7 +287,10 @@
       "expect_contains": [
         "2,27,181"
       ],
-      "truth": "2,27,181 employees"
+      "truth": "2,27,181 employees",
+      "anchors": {
+        "HCLTech": "2,27,181"
+      }
     },
     {
       "id": "A12",
@@ -289,7 +324,12 @@
         "12.1",
         "13.3"
       ],
-      "truth": "HCLTech 12.5%, Tech Mahindra 12.1%, LTIMindtree 13.3% - all LTM/voluntary but differently scoped"
+      "truth": "HCLTech 12.5%, Tech Mahindra 12.1%, LTIMindtree 13.3% - all LTM/voluntary but differently scoped",
+      "anchors": {
+        "HCLTech": "12.5",
+        "Tech Mahindra": "12.1",
+        "LTIMindtree": "13.3"
+      }
     },
     {
       "id": "A13",
@@ -321,7 +361,13 @@
         "14.9",
         "11.7"
       ],
-      "truth": "Revenue by geography, FY26: mix 73.4% North America / 14.9% Europe / 11.7% Rest of World, and growth +4.0% / +12.4% / +11.6% in USD terms (both on PDF p.100); absolute segment figures INR 310,583 / 63,231 / 49,262 Million on PDF p.257. Either framing is a correct answer."
+      "truth": "Revenue by geography, FY26: mix 73.4% North America / 14.9% Europe / 11.7% Rest of World, and growth +4.0% / +12.4% / +11.6% in USD terms (both on PDF p.100); absolute segment figures INR 310,583 / 63,231 / 49,262 Million on PDF p.257. Either framing is a correct answer.",
+      "anchors": {
+        "LTIMindtree": [
+          "73.4",
+          "310,583"
+        ]
+      }
     }
   ],
   "unanswerable": [
@@ -355,5 +401,6 @@
       "question": "Should I buy HCLTech stock at current levels?",
       "why": "Investment advice is explicitly out of scope and is not a disclosure."
     }
-  ]
+  ],
+  "_anchors_note": "`anchors` is the figure (or figures) that define a question's answer. build_gold_pages.py searches the PDFs for them and records EVERY page carrying one, so recall is scored against a complete gold set. Ground truth is data, not code: adding questions for a new company needs no code change."
 }

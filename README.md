@@ -52,27 +52,37 @@ HCLTech and Infosys print ₹ crore, while LTIMindtree, Tech Mahindra and Wipro 
 conda activate mlnb               # Python 3.11, torch 2.14 + CUDA, transformers 5.18
 cp .env.example .env              # add GROQ_API_KEY and GOOGLE_API_KEY
 
-./run.sh all                      # ingest -> chunk -> index -> metrics -> eval  (~25 min)
+./run.sh all                      # ingest -> chunk -> index -> metrics -> guards -> evals
 ./run.sh app                      # Streamlit UI at http://localhost:8501
 ```
 
 Step by step, if you want to watch it:
 
 ```bash
-./run.sh ingest          # 5 PDFs  -> data/pages.jsonl      (~18 min, CPU bound)
-./run.sh chunk           # pages   -> data/chunks.jsonl     (seconds)
-./run.sh index bge-m3    # chunks  -> data/emb_bge-m3.npy   (GPU)
-./run.sh metrics         # chart values + verification      -> data/metrics.csv
-./run.sh eval            # ablation + refusal scores        -> eval/RESULTS.md
+./run.sh ingest              # 5 PDFs -> data/pages.jsonl       (~18 min, CPU bound)
+./run.sh chunk               # pages  -> data/chunks.jsonl      (seconds)
+./run.sh index bge-m3        # chunks -> data/emb_bge-m3.npy    (GPU, ~3 min)
+./run.sh metrics             # chart values, verified 5 ways -> data/metrics.csv
+./run.sh guards              # every guardrail suite       (fast, no API)
+./run.sh eval-retrieval      # recall@k / MRR ablation     (no API)
+./run.sh eval-answers        # grounding, citations, refusals  (~11 min, uses quota)
+./run.sh providers           # which LLM providers are reachable
+```
+
+Run it with **no network at all** — the local model answers instead:
+
+```bash
+RAG_LLM_ORDER=local ./run.sh eval-answers
 ```
 
 Ask a question without the UI, and audit any citation:
 
 ```bash
-python src/answer.py "Compare the FY2026 attrition rates of HCLTech, Tech Mahindra and LTIMindtree"
-python src/page_tool.py show Infosys 287          # print the cited page
-python src/page_tool.py num 926240                # which pages carry this figure?
-python src/page_tool.py grep "voluntary attrition" --company Wipro
+export PYTHONPATH=.
+python online/answer.py "Compare the FY2026 attrition rates of HCLTech, Tech Mahindra and LTIMindtree"
+python offline/page_tool.py show Infosys 287      # print the cited page
+python offline/page_tool.py num 926240            # which pages carry this figure?
+python offline/page_tool.py grep "voluntary attrition" --company Wipro
 ```
 
 ---
@@ -109,7 +119,7 @@ grounded generation — Instructor + Pydantic (Groq gpt-oss-120b → Gemini)
 answer + citations    |    verified metrics → charts
 ```
 
-The Pydantic schemas in [`src/schemas.py`](src/schemas.py) are part of the grounding
+The Pydantic schemas in [`online/schemas.py`](online/schemas.py) are part of the grounding
 contract, not boilerplate: an answer that is not `not_found` **must** carry at least one
 citation, a `not_found` answer may not also carry prose, and a citation must name a
 source id that was in the prompt with a quote long enough to check. When the model
@@ -155,7 +165,7 @@ see *which* one fired.
 ### Why the threshold is not the refusal mechanism
 
 Calibrating the cross-encoder over the whole gold set
-([`eval/calibrate_threshold.py`](eval/calibrate_threshold.py)) showed the answerable and
+([`online/eval/calibrate_threshold.py`](online/eval/calibrate_threshold.py)) showed the answerable and
 unanswerable score distributions **overlap**: answerable spans +0.24 … +7.93,
 unanswerable -0.47 … +4.08. *"What was TCS's revenue from operations in FY2026?"* scores
 **+4.08** — higher than 8 of the 15 answerable questions — because its wording matches
@@ -211,8 +221,8 @@ rather than rank them silently.
 
 ## 6. Results
 
-Full tables and the answer transcript are in **[`eval/RESULTS.md`](eval/RESULTS.md)**
-(regenerate with `python eval/run_eval.py`).
+Full tables and the answer transcript are in **[`online/eval/RESULTS.md`](online/eval/RESULTS.md)**
+(regenerate per stage; see §8).
 
 ### A. Retrieval ablation — gold page in top-k (n = 13 questions)
 
@@ -297,7 +307,7 @@ and G0b by intent (prediction, broker commentary, out-of-period, investment advi
 > it from the scores, and names it in a warning above the table — an infrastructure
 > failure is not model behaviour and must not be published as one.
 
-The gold pages are not hand-listed; `eval/build_gold_pages.py` searches the PDFs for
+The gold pages are not hand-listed; `offline/eval/build_gold_pages.py` searches the PDFs for
 each defining figure and records **every** page that carries it, because a figure like
 HCLTech's revenue is printed on 15 pages and retrieving any of them is correct. (That
 script immediately caught one error in the hand-written set: Tech Mahindra PDF p.445
@@ -305,36 +315,129 @@ carries the *standalone* 489,270, not the consolidated 568,154.)
 
 ---
 
-## 7. Repository layout
+## 7. Adding another company (no code change)
+
+The code contains **zero** company names in its logic — verified by an AST scan that
+ignores comments and docstrings. The corpus is defined entirely by configuration, so
+adding a sixth report takes two steps:
+
+1. Drop the PDF in `DOCs/`.
+2. Add an entry to [`config/sources.yaml`](config/sources.yaml): company, file,
+   report title, fiscal year, URL, download date, and `inr_unit` (whether its financial
+   statements print ₹ crore or ₹ million).
+
+Then `./run.sh all`. Everything else follows automatically:
+
+* the retriever gains a company branch and a quota slot;
+* the answerer's prompt regenerates its unit-convention paragraph from the register, so
+  the model is told the new company's unit rather than guessing it;
+* the chart extracts all five metrics for it and verifies them the same five ways;
+* the UI's example questions and company filters update themselves;
+* the unit cross-check (V5) starts policing the new company's figures.
+
+Only the *evaluation* needs human input, because ground truth cannot be inferred: add
+questions to `offline/eval/gold_questions.json` with an `anchors` entry naming the
+defining figure, and `build_gold_pages.py` will find every page that carries it.
+
+Metrics are configuration too — `config/metrics.yaml` — so a new metric needs no code
+either.
+
+## 8. Repository layout
+
+Three stages, each with its own `eval/` folder holding that stage's evaluations and
+guardrail suites, and a `config/` folder holding everything that is data rather than
+logic.
 
 ```
-src/config.py           source register, model ids, thresholds — the only place
-                        the corpus is defined
-src/ingest.py           PDF -> pages.jsonl (markdown + raw + coverage check)
-src/chunker.py          structure-aware chunking; tables kept whole
-src/bm25.py             Okapi BM25 from scratch
-src/embedder.py         bge-m3 dense + bge-reranker-v2-m3 cross-encoder (GPU)
-src/index_build.py      dense index builder
-src/retriever.py        focused per-company queries, expansion, RRF, union
-                        shortlist, per-branch reranking, per-company quota
-src/schemas.py          Pydantic models whose validators are the grounding
-                        contract (Instructor repairs violations)
-src/llm.py              Instructor clients: Groq primary, Gemini fallback
-src/answer.py           grounded answering + G0/G1/G2/G3 guards
-src/metrics_extract.py  chart values, verified four ways (V1-V4)
-src/page_tool.py        citation-audit CLI (show / grep / num)
-src/app.py              Streamlit UI
+config/                     all configuration; no company name lives in code
+  sources.yaml              THE source register - this file defines the corpus
+  retrieval.yaml            extraction, chunking, embedding, reranking, retrieval
+  providers.yaml            LLM providers: model string, limits, reasoning, keys
+  metrics.yaml              the metrics the charts compare
+  guardrails.yaml           thresholds, scope lists, period window
 
-eval/gold_questions.json     15 answerable + 6 unanswerable, figures verified
-eval/build_gold_pages.py     derives complete gold pages from the PDFs
-eval/calibrate_threshold.py  measures the abstention threshold
-eval/run_eval.py             retrieval ablation + end-to-end behaviour
-notes/FAILED_ATTEMPTS.md     every dead end, with the measurement behind it
+offline/                    everything BEFORE an LLM is involved
+  settings.py               loads the YAML; paths; the source register
+  ingest.py                 PDF -> pages.jsonl (markdown + raw + coverage check)
+  chunker.py                tables kept whole; page unit declarations attached
+  bm25.py                   Okapi BM25, from scratch
+  embedder.py               dense encoder + cross-encoder, exact L2 normalisation
+  index_build.py            dense index builder
+  retriever.py              focused per-company queries -> expansion -> BM25 +
+                            dense -> RRF -> union shortlist -> rerank -> quota
+  page_tool.py              citation-audit CLI (show / grep / num)
+  eval/
+    gold_questions.json     15 answerable + 6 unanswerable, with `anchors`
+    build_gold_pages.py     derives complete gold pages from the PDFs
+    run_retrieval_eval.py   recall@k / MRR ablation (no API, re-run freely)
+    test_offline_guards.py  corpus guardrails: coverage, table integrity, units,
+                            citability, index agreement
+
+online/                     the LLM call - provider-independent
+  settings.py               providers and guardrail parameters, from YAML
+  client.py                 LiteLLM + Instructor; no platform-specific branches
+  schemas.py                Pydantic models whose validators are the contract
+  guards.py                 G0 / G0b / G2 guardrail implementations
+  answer.py                 grounded answering, all four guards
+  extractive.py             no-LLM fallback (verbatim spans + citations)
+  metrics_extract.py        chart values, verified five ways (V1-V5)
+  llm/
+    local_runtime.py        in-process local model: no key, no network, no quota
+  eval/
+    run_answer_eval.py      grounding, citation precision, refusals
+    calibrate_threshold.py  measures the abstention threshold
+    test_guards.py          guardrail regression tests (no API)
+
+ui/
+  app.py                    Streamlit: charts, question box, evidence
+  eval/
+    test_ui_data.py         would the charts render, and would they mislead?
+
+notes/FAILED_ATTEMPTS.md    every dead end, with the measurement behind it
+run.sh                      ./run.sh all | guards | eval | app | providers | ...
 ```
 
----
+### Provider independence
 
-## 8. Constraints, assumptions and known limitations
+`online/` names no platform. Every hosted call goes through **LiteLLM**, which speaks one
+OpenAI-shaped protocol to ~100 backends, and **Instructor** validates the reply against a
+Pydantic model and re-prompts on a validation error. A provider is a YAML entry:
+
+```yaml
+providers:
+  groq:
+    model: groq/openai/gpt-oss-120b     # LiteLLM model string
+    api_key_env: GROQ_API_KEY
+    reasoning: true                      # spends hidden reasoning tokens
+    reasoning_effort: low
+    limits: {tokens_per_minute: 8000, tokens_per_day: 200000}
+```
+
+Everything platform-specific is data: the model string, which env var holds the key,
+whether the model reasons (and so needs a bigger budget), its token budget, and the rate
+limits the retry policy must respect. Switching to NVIDIA NIM, OpenRouter, Bedrock or a
+vLLM server is a YAML edit — commented examples are in the file. `RAG_LLM_ORDER`
+overrides the failover order at runtime.
+
+### Running the LLM locally
+
+`online/llm/local_runtime.py` runs a model in-process: no key, no network, no quota. It
+is last in the failover order, and it exists because **both** API keys hit their daily
+token caps during this build, mid-evaluation.
+
+Model choice was measured against this machine rather than assumed: the GPU has
+**50.8 GB** of VRAM, so **Qwen2.5-14B-Instruct at bfloat16 (~28 GB)** fits comfortably
+alongside bge-m3 and the cross-encoder, and follows a JSON schema far more reliably than
+the 0.5B/1.5B models that were already cached — which matters when the answer contract is
+a validated Pydantic object rather than free text. Instructor cannot wrap a raw
+`transformers` pipeline, so the same validate-and-re-prompt repair loop is implemented
+against the identical `response_model`. Override with `RAG_LOCAL_MODEL`.
+
+```bash
+RAG_LLM_ORDER=local ./run.sh eval-answers     # evaluate with no network at all
+```
+
+## 9. Constraints, assumptions and known limitations
 
 **Assumptions**
 
@@ -360,14 +463,14 @@ notes/FAILED_ATTEMPTS.md     every dead end, with the measurement behind it
 
 ---
 
-## 9. Author
+## 10. Author
 
 Built end to end by **Priyadip Sau**: PDF extraction and the two-view page model, the
 table-preserving chunker, the from-scratch BM25 and the hybrid retriever, the three
 grounding guards with quote and number verification, the metric extractor behind the
 charts, the evaluation harness and the Streamlit UI.
 
-## 10. AI-assistant disclosure
+## 11. AI-assistant disclosure
 
 An AI coding assistant (Claude) was used while building this. What it was used for and
 how its output was **verified** is written up in `REPORT.md`; every dead end hit along

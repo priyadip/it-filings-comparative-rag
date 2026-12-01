@@ -1,0 +1,62 @@
+# Offline-stage configuration: extraction, chunking, indexing, retrieval.
+# Nothing here touches an LLM provider.
+
+extraction:
+  table_strategy: lines_strict      # pymupdf4llm layout engine
+  min_md_coverage: 0.80             # below this, also index the raw text view
+
+chunking:
+  target_chars: 1400
+  overlap_chars: 200
+  table_max_chars: 3500             # above this a table is row-split, header repeated
+  min_chunk_chars: 40
+
+embedding:
+  # Both indexes are built and compared by offline/eval/run_retrieval_eval.py.
+  # Measured on the gold set: qwen3-0.6b dense-only reaches MRR 0.923 / r@1 0.85
+  # against bge-m3's best 0.885 / 0.77, and encodes faster (149s vs 198s for
+  # 12,421 chunks). bge-m3 remains the default only because it was already
+  # cached; set RAG_EMBED_MODEL=qwen3-0.6b to use the stronger one.
+  default: bge-m3
+  models:
+    bge-m3:
+      path: BAAI/bge-m3
+      dim: 1024
+      query_prefix: ""
+      doc_prefix: ""
+    qwen3-0.6b:
+      path: Qwen/Qwen3-Embedding-0.6B
+      dim: 1024
+      query_prefix: >-
+        Instruct: Given a question about an Indian IT company's annual report,
+        retrieve the passage that answers it
+        Query:
+      doc_prefix: ""
+
+reranker:
+  path: BAAI/bge-reranker-v2-m3
+  max_length: 1024
+  # activation_fn=None means "the model's default", which here is a SIGMOID and
+  # squashes everything into (0,1). Identity gives the real logits, where a
+  # relevant pair scores about -0.8 and an irrelevant one about -10.9 - a range
+  # an absolute threshold can actually use.
+  use_raw_logits: true
+
+retrieval:
+  candidates_per_branch: 60
+  rrf_k: 60
+  rerank_per_branch: 45             # union of each retriever's top-K, not the
+                                    # fused top-K: Wipro's consolidated P&L is
+                                    # dense-rank 11 but BM25-rank 2,526, so RRF
+                                    # buried the one page that answered the
+                                    # question
+  rerank_top: 200                   # global cap, applied after round-robin
+                                    # interleaving so no company is truncated away
+  context_top: 12                   # 8 starved three-way comparisons
+  context_char_budget: 14000        # ~3.5k tokens; see providers.yaml limits
+  context_chunk_chars: 2000
+
+bm25:
+  k1: 1.5
+  b: 0.6                            # slightly low: table chunks are short and
+                                    # should not be over-rewarded for brevity

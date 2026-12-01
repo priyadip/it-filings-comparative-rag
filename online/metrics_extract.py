@@ -17,76 +17,34 @@ Rows that fail any check are still written to data/metrics.csv with
 verified=False and the reason, so the failure is visible, not silently dropped.
 """
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import csv
 import json
 import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from config import COMPANIES, METRICS_CSV, METRICS_RAW, SOURCES  # noqa: E402
-import llm  # noqa: E402
-from answer import build_context, verify_quote  # noqa: E402
-from retriever import Retriever  # noqa: E402
-from schemas import MetricExtraction  # noqa: E402
+from offline.retriever import Retriever
+from offline.settings import (COMPANIES, INR_UNIT, METRICS_CSV, METRICS_RAW,
+                              load_yaml)
+from online import client
+from online.answer import build_context
+from online.guards import verify_quote
+from online.schemas import MetricExtraction
 
 # --------------------------------------------------------------------------
+# Metric definitions live in config/metrics.yaml, not here: adding a company or
+# a metric must not require a code change.
+_m = load_yaml("metrics")["metrics"]
 METRICS: dict[str, dict] = {
-    "revenue_inr": {
-        "label": "Revenue from operations",
-        "canonical_unit": "INR crore",
-        "query": "total revenue from operations for the financial year consolidated statement of profit and loss",
-        "hint": "Consolidated revenue from operations for FY2026 (year ended March 31, 2026). "
-                "Prefer the consolidated Statement of Profit and Loss or the financial highlights table.",
-        # INR crore. The largest of these five is Infosys at 1,78,650 crore, so
-        # anything above ~4 lakh crore is a unit error, not a company.
-        "plausible": (5_000.0, 400_000.0),
-    },
-    "revenue_usd": {
-        "label": "Revenue",
-        "canonical_unit": "USD mn",
-        "query": ("revenue in US dollars USD billion dollar revenue growth financial highlights "
-                  "IT services revenue constant currency"),
-        "hint": (
-            "Full-year FY2026 revenue expressed in US dollars. These reports print it on "
-            "financial-highlights or spotlight pages in compact forms such as '$14.7B', "
-            "'US$20 billion' or '$10.5 bn', often beside the rupee figure, rather than in a "
-            "table. Some companies give it for IT Services only, and some qualify it "
-            "('over', 'constant currency') - record exactly which in `basis`, and report the "
-            "figure as printed."
-        ),
-        "plausible": (300.0, 60_000.0),
-    },
-    "op_margin_pct": {
-        "label": "Operating / EBIT margin",
-        "canonical_unit": "%",
-        "query": "operating margin EBIT margin percentage for the year",
-        "hint": "FY2026 operating margin or EBIT margin as a percentage. State which one it is in `basis`.",
-        "plausible": (1.0, 40.0),
-    },
-    "headcount": {
-        "label": "Total headcount",
-        "canonical_unit": "employees",
-        "query": "total number of employees headcount as at March 31 2026",
-        "hint": "Total employees/headcount at the end of FY2026 (as at March 31, 2026).",
-        "plausible": (5_000.0, 1_000_000.0),
-    },
-    "attrition_pct": {
-        "label": "Attrition rate",
-        "canonical_unit": "%",
-        "query": ("attrition rate percentage voluntary attrition last twelve months IT services "
-                  "turnover rate for permanent employees"),
-        "hint": (
-            "FY2026 attrition rate as a percentage. Some of these reports do not use the word "
-            "'attrition' for the headline number: the BRSR section prints it as 'Turnover rate "
-            "for permanent employees', split Male / Female / Total across three fiscal years - "
-            "in that case take the TOTAL column for fiscal 2026, and read the footnote, which "
-            "usually defines it as voluntary attrition. Note in `basis` whether it is voluntary, "
-            "LTM, IT services only, or group-wide."
-        ),
-        "plausible": (2.0, 45.0),
-    },
+    name: {**spec, "plausible": tuple(spec["plausible"])} for name, spec in _m.items()
 }
+
 
 SYSTEM = """You extract ONE metric for ONE company from excerpts of that company's annual report.
 
@@ -172,9 +130,6 @@ def normalise(value_printed: str, unit: str, canonical: str):
                 return v, canon, f"unit {canon} differs from chart unit {canonical}"
             return v * mult, canon, ("converted x%g" % mult) if mult != 1.0 else ""
     return v, unit or "?", f"unrecognised unit {unit!r}"
-
-
-INR_UNIT = {s["company"]: s["inr_unit"] for s in SOURCES}
 
 
 def unit_family(unit: str) -> str | None:
@@ -273,7 +228,7 @@ def extract_one(company: str, metric: str, retriever: Retriever) -> dict:
             f"COMPANY: {company}\nMETRIC: {spec['label']}\nDEFINITION: {spec['hint']}\n"
             f"EXPECTED UNIT: {spec['canonical_unit']} (report whatever unit is actually printed)")
     try:
-        d, provider = llm.structured(SYSTEM, user, MetricExtraction, max_tokens=2000)
+        d, provider = client.structured(SYSTEM, user, MetricExtraction, max_tokens=2000)
     except Exception as e:  # noqa: BLE001
         row["reason"] = f"LLM failure: {type(e).__name__}: {str(e)[:160]}"
         return row

@@ -1,94 +1,45 @@
-"""Evaluation harness.
+"""Online evaluation: grounding, citation accuracy and refusals.
 
-Two things are measured, because the brief scores both:
+This is the expensive half — one LLM call per question — so it is separate from
+the offline retrieval ablation, which needs no API and can be re-run freely.
+Budget: ~21 x 7.4k = ~155,000 tokens, about 78% of a 200,000 token/day free
+allowance, so roughly one run per day on a free tier.
 
-A) RETRIEVAL ABLATION  - recall@k / MRR of the gold page, for
-      bm25-only | dense-only | hybrid(RRF) | hybrid+cross-encoder rerank
-   and for each embedding model that has an index on disk. This is the
-   evidence behind the retriever design decision, not a guess.
+For answerable questions it records whether the system answered, whether its
+verified citations land on a gold page, and whether the expected figures appear.
+For unanswerable questions it records whether the system refused.
 
-B) END-TO-END BEHAVIOUR - for answerable questions: did the system answer, is
-   the expected figure present, and do the verified citations land on a gold
-   page (citation precision). For unanswerable questions: did it refuse.
+An API failure is NOT a refusal. Questions whose guard is `LLM-error` are
+marked `errored`, excluded from the scores and named in a warning above the
+table. An earlier run without that distinction scored four rate-limited
+questions as honest abstentions and had to be discarded.
 
-Usage:
-  python eval/run_eval.py                 # full run, writes eval/RESULTS.md
-  python eval/run_eval.py --retrieval     # ablation only (no LLM calls)
-  python eval/run_eval.py --answers       # end-to-end only
+Usage:  python online/eval/run_answer_eval.py
+        RAG_LLM_ORDER=local python online/eval/run_answer_eval.py   # no network
+        RAG_LLM_ORDER= python online/eval/run_answer_eval.py        # fallback only
 """
 from __future__ import annotations
-import argparse
+
 import json
 import re
 import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src"))
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from config import EMB_NPY, EMBED_MODELS  # noqa: E402
-from answer import answer_question  # noqa: E402
-from retriever import Retriever  # noqa: E402
+from online.answer import answer_question
+from online.client import describe_providers
+from offline.retriever import Retriever
 
-GOLD = Path(__file__).parent / "gold_questions.json"
-RESULTS = Path(__file__).parent / "RESULTS.md"
-KS = (1, 3, 5, 8, 20)
+HERE = Path(__file__).resolve().parent
+GOLD = HERE.parent.parent / "offline" / "eval" / "gold_questions.json"
+RESULTS = HERE / "RESULTS.md"
 
 
 def load_gold() -> dict:
     return json.loads(GOLD.read_text())
-
-
-# --------------------------------------------------------------------- A) retrieval
-def gold_page_set(q: dict) -> set[tuple[str, int]]:
-    out = set()
-    for company, pages in (q.get("gold_pages") or {}).items():
-        for p in pages:
-            out.add((company, int(p)))
-    return out
-
-
-def eval_retrieval(gold: dict) -> list[dict]:
-    configs = []
-    for model in EMBED_MODELS:
-        if Path(str(EMB_NPY).format(model=model)).exists():
-            configs += [
-                {"name": f"dense-only [{model}]", "model": model, "bm25": False, "dense": True, "rr": False},
-                {"name": f"hybrid RRF [{model}]", "model": model, "bm25": True, "dense": True, "rr": False},
-                {"name": f"hybrid+rerank [{model}]", "model": model, "bm25": True, "dense": True, "rr": True},
-            ]
-    first = next(iter(EMBED_MODELS))
-    configs.insert(0, {"name": "bm25-only", "model": first, "bm25": True, "dense": False, "rr": False})
-
-    qs = [q for q in gold["answerable"] if q.get("gold_pages")]
-    rows = []
-    for cfg in configs:
-        try:
-            r = Retriever(embed_model=cfg["model"], use_dense=cfg["dense"],
-                          use_bm25=cfg["bm25"], verbose=False)
-        except FileNotFoundError as e:
-            print(f"  skip {cfg['name']}: {e}")
-            continue
-        hits = {k: 0 for k in KS}
-        rr_sum, t0 = 0.0, time.time()
-        for q in qs:
-            gp = gold_page_set(q)
-            res, _ = r.search(q["question"], top_k=max(KS), do_rerank=cfg["rr"])
-            ranked = [(c["company"], c["pdf_page"]) for c in res]
-            first_hit = next((i + 1 for i, x in enumerate(ranked) if x in gp), None)
-            for k in KS:
-                if first_hit and first_hit <= k:
-                    hits[k] += 1
-            rr_sum += (1.0 / first_hit) if first_hit else 0.0
-        n = len(qs)
-        row = {"config": cfg["name"], "n": n, "MRR": round(rr_sum / n, 3),
-               "secs/q": round((time.time() - t0) / n, 2)}
-        row.update({f"recall@{k}": round(hits[k] / n, 3) for k in KS})
-        rows.append(row)
-        print(f"  {row['config']:28s} " + "  ".join(f"r@{k}={hits[k]/n:.2f}" for k in KS)
-              + f"  MRR={row['MRR']:.3f}  {row['secs/q']:.2f}s/q", flush=True)
-    return rows
 
 
 # ----------------------------------------------------------------- B) end-to-end
@@ -146,10 +97,13 @@ def eval_answers(gold: dict) -> dict:
 
 
 # ------------------------------------------------------------------------ report
-def write_results(retr_rows, ans) -> None:
-    L = ["# Evaluation results", "",
-         f"_Generated {time.strftime('%Y-%m-%d %H:%M')} — regenerate with `python eval/run_eval.py`._", ""]
-    if retr_rows:
+def write_results(ans) -> None:
+    L = ["# Online evaluation — grounding, citations and refusals", "",
+         f"_Generated {time.strftime('%Y-%m-%d %H:%M')}; regenerate with "
+         "`python online/eval/run_answer_eval.py`._", "",
+         "Retrieval is measured separately in "
+         "[`offline/eval/RESULTS.md`](../../offline/eval/RESULTS.md).", ""]
+    if False:
         L += ["## A. Retrieval ablation (gold page in top-k)", "",
               "| config | n | " + " | ".join(f"recall@{k}" for k in KS) + " | MRR | s/query |",
               "|---|---|" + "---|" * (len(KS) + 2)]
@@ -199,18 +153,12 @@ def write_results(retr_rows, ans) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--retrieval", action="store_true")
-    ap.add_argument("--answers", action="store_true")
-    a = ap.parse_args()
-    do_r = a.retrieval or not (a.retrieval or a.answers)
-    do_a = a.answers or not (a.retrieval or a.answers)
+    print(describe_providers(), "\n")
     gold = load_gold()
-    retr = eval_retrieval(gold) if do_r else []
-    ans = eval_answers(gold) if do_a else None
-    out = {"retrieval": retr, "answers": ans}
-    (Path(__file__).parent / "results.json").write_text(json.dumps(out, indent=2, ensure_ascii=False))
-    write_results(retr, ans)
+    ans = eval_answers(gold)
+    (HERE / "results.json").write_text(
+        json.dumps({"answers": ans}, indent=2, ensure_ascii=False))
+    write_results(ans)
 
 
 if __name__ == "__main__":

@@ -15,13 +15,19 @@ Design decisions that matter for this use case:
     contribute raw-text chunks, so nothing in the corpus is unreachable.
 """
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):          # allow `python offline/ingest.py`
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import json
 import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from config import CHUNK_CHARS, CHUNK_OVERLAP, CHUNKS_JSONL, PAGES_JSONL, TABLE_MAX_CHARS  # noqa: E402
+from offline.settings import (CHUNK_CHARS, CHUNK_OVERLAP, CHUNKS_JSONL,
+                              MIN_CHUNK_CHARS, PAGES_JSONL, TABLE_MAX_CHARS)
 
 HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s*(.+?)\s*$")
 TABLE_LINE_RE = re.compile(r"^\s*\|")
@@ -41,6 +47,42 @@ UNIT_DECL_RE = re.compile(
     r"(crores?|millions?|lakhs?|billions?)\b",
     re.I,
 )
+
+
+# Standalone vs consolidated. A figure's statement scope matters as much as its
+# unit: Infosys prints 1,48,819 crore standalone and 1,78,650 crore
+# consolidated, and presenting one as the other misstates the company by 20%.
+# Measured failure: asked to compare three companies, the answerer cited
+# Infosys PDF p.254 - which declares "standalone" and says "the Company" nine
+# times - and labelled the figure consolidated. The chunk carrying the number
+# contained no scope word at all, exactly as it earlier contained no unit.
+#
+# Two signals, strongest first:
+#   1. an explicit running header ("Notes to the Consolidated Financial
+#      Statements", "STANDALONE FINANCIAL STATEMENT UNDER IND AS", ...)
+#   2. Indian reporting convention - "the Company" is the standalone entity,
+#      "the Group" is the consolidated one. Used only when it is lopsided.
+SCOPE_HEADER_RE = re.compile(
+    r"(?i)(standalone|consolidated)\s+"
+    r"(financial statements?|statement of profit and loss|balance sheet)")
+ENTITY_RE = {"standalone": re.compile(r"(?i)\bthe Company\b"),
+             "consolidated": re.compile(r"(?i)\bthe Group\b")}
+
+
+def scope_declaration(md: str, raw: str = "") -> str:
+    """'standalone' / 'consolidated' / '' if the page does not say."""
+    text = (md or "") + "\n" + (raw or "")
+    found = {m.group(1).lower() for m in SCOPE_HEADER_RE.finditer(text)}
+    if len(found) == 1:
+        return next(iter(found))
+    if not found:
+        n_co = len(ENTITY_RE["standalone"].findall(text))
+        n_gr = len(ENTITY_RE["consolidated"].findall(text))
+        if n_co >= 3 and n_gr == 0:
+            return "standalone"
+        if n_gr >= 3 and n_co == 0:
+            return "consolidated"
+    return ""
 
 
 def unit_declarations(md: str, raw: str = "", limit: int = 2) -> list[str]:
@@ -162,9 +204,10 @@ def chunk_page(page: dict, counter: list[int]) -> list[dict]:
     section = ""
     prev_prose = ""
     units = unit_declarations(page.get("text_md") or "", page.get("text_raw") or "")
+    scope = scope_declaration(page.get("text_md") or "", page.get("text_raw") or "")
 
     def new(kind: str, text: str, caption: str = "") -> None:
-        if len(text.strip()) < 40 and kind != "table":
+        if len(text.strip()) < MIN_CHUNK_CHARS and kind != "table":
             return
         counter[0] += 1
         body = (f"{caption}\n\n{text}" if caption else text).strip()
@@ -191,6 +234,9 @@ def chunk_page(page: dict, counter: list[int]) -> list[dict]:
             caption = "Context: " + " / ".join(cap_bits) if cap_bits else ""
             if units:
                 caption = (caption + "\n" if caption else "") + "Units on this page: " + " | ".join(units)
+            if scope:
+                caption = ((caption + "\n" if caption else "")
+                           + f"Statement scope on this page: {scope}")
             for part in split_table(text):
                 new("table", part, caption)
         else:

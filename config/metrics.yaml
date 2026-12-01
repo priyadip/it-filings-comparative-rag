@@ -1,0 +1,73 @@
+# Metrics for the comparison charts (R1).
+#
+# Company-agnostic by design: nothing here names a company. Adding a report to
+# config/sources.yaml is enough for it to be extracted and charted — no code
+# and no metric definition changes.
+#
+# `plausible` is a sanity band in the canonical unit, used as verification check
+# V4. It exists because a model once reported the P&L table's "Note No." column
+# (2.18) as a revenue figure: the quote verified and the digits were genuinely on
+# the page, so only a magnitude check could catch it. Widen these bands if you
+# add companies of a very different size.
+
+metrics:
+
+  revenue_inr:
+    label: Revenue from operations
+    canonical_unit: INR crore
+    query: >-
+      total revenue from operations for the financial year consolidated
+      statement of profit and loss
+    hint: >-
+      Consolidated revenue from operations for the latest full fiscal year.
+      Prefer the consolidated Statement of Profit and Loss or the financial
+      highlights table.
+    plausible: [5000.0, 400000.0]
+
+  revenue_usd:
+    label: Revenue
+    canonical_unit: USD mn
+    query: >-
+      revenue in US dollars USD billion dollar revenue growth financial
+      highlights IT services revenue constant currency
+    hint: >-
+      Full-year revenue expressed in US dollars. These reports print it on
+      financial-highlights or spotlight pages in compact forms such as "$14.7B",
+      "US$20 billion" or "$10.5 bn", often beside the rupee figure, rather than
+      in a table. Some companies give it for IT Services only, and some qualify
+      it ("over", "constant currency") - record exactly which in `basis`, and
+      report the figure as printed.
+    plausible: [300.0, 60000.0]
+
+  op_margin_pct:
+    label: Operating / EBIT margin
+    canonical_unit: '%'
+    query: operating margin EBIT margin percentage for the year
+    hint: >-
+      Operating margin or EBIT margin for the latest full fiscal year, as a
+      percentage. State which one it is in `basis`.
+    plausible: [1.0, 40.0]
+
+  headcount:
+    label: Total headcount
+    canonical_unit: employees
+    query: total number of employees headcount as at the end of the fiscal year
+    hint: >-
+      Total employees/headcount at the end of the latest full fiscal year.
+    plausible: [5000.0, 1000000.0]
+
+  attrition_pct:
+    label: Attrition rate
+    canonical_unit: '%'
+    query: >-
+      attrition rate percentage voluntary attrition last twelve months IT
+      services turnover rate for permanent employees
+    hint: >-
+      Attrition rate for the latest full fiscal year, as a percentage. Some
+      reports do not use the word "attrition" for the headline number: the BRSR
+      section prints it as "Turnover rate for permanent employees", split
+      Male / Female / Total across three fiscal years - in that case take the
+      TOTAL column for the current fiscal year, and read the footnote, which
+      usually defines it as voluntary attrition. Note in `basis` whether it is
+      voluntary, LTM, IT services only, or group-wide.
+    plausible: [2.0, 45.0]

@@ -9,14 +9,19 @@ A judge (or we) can verify a citation in one command instead of opening a
   python src/page_tool.py num 423076                # digit-insensitive number hunt
 """
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):          # allow `python offline/ingest.py`
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import argparse
 import json
 import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from config import PAGES_JSONL  # noqa: E402
+from offline.settings import PAGES_JSONL
 
 
 def load():

@@ -25,25 +25,50 @@ Four independent guards stand between the retriever and the user:
       An answer that cannot be traced to a page is treated as no answer.
 """
 from __future__ import annotations
+
 import json
 import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from config import (ABSTAIN_RERANK_SCORE, COMPANIES, CONTEXT_CHAR_BUDGET,  # noqa: E402
-                    CONTEXT_CHUNK_CHARS, CONTEXT_TOP, OUT_OF_SCOPE_COMPANIES)
-import llm  # noqa: E402
-from extractive import extractive_answer  # noqa: E402
-from retriever import Retriever, citation_of, detect_companies  # noqa: E402
-from schemas import GroundedAnswer  # noqa: E402
+if __package__ in (None, ""):          # allow `python online/answer.py`
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from offline.retriever import Retriever, citation_of, detect_companies
+from offline.settings import (COMPANIES, CONTEXT_CHAR_BUDGET,
+                              CONTEXT_CHUNK_CHARS, CONTEXT_TOP, INR_UNIT)
+from online import client
+from online.extractive import extractive_answer
+from online.guards import (out_of_scope_intent, unknown_organisations,
+                           verify_quote)
+from online.schemas import GroundedAnswer
+from online.settings import ABSTAIN_RERANK_SCORE
+
+def unit_convention_lines() -> str:
+    """Describe each report's printed unit, straight from the source register.
+
+    Generated, never hard-coded: adding a company to config/sources.yaml must be
+    enough, and a stale hand-written sentence here would actively mislead the
+    model about units - the one thing that already caused a 10x error.
+    """
+    by_unit: dict[str, list[str]] = {}
+    for company, unit in INR_UNIT.items():
+        by_unit.setdefault(unit, []).append(company)
+    if len(by_unit) <= 1:
+        only = next(iter(by_unit), "")
+        return f"   All reports in scope print {only}.\n" if only else ""
+    parts = [f"   - {', '.join(sorted(cos))} print {unit}"
+             for unit, cos in sorted(by_unit.items())]
+    return ("   The reports do NOT all use the same unit (1 crore = 10 million):\n"
+            + "\n".join(parts) + "\n")
+
 
 NOT_FOUND_MSG = (
     "Not found in the reports. The retrieved pages of the annual reports in scope do not "
     "contain evidence that answers this question."
 )
 
-SYSTEM = """You answer questions about Indian IT companies using ONLY the numbered SOURCES provided.
+SYSTEM_TEMPLATE = """You answer questions about Indian IT companies using ONLY the numbered SOURCES provided.
 
 Hard rules:
 1. Use nothing but the SOURCES. No outside knowledge, no memory of these companies, no estimates.
@@ -55,9 +80,8 @@ Hard rules:
 4. Never compute a figure that is not printed in the SOURCES, except a difference or ratio
    between figures you quote; if you do that, say it is derived and quote both inputs.
 5. If figures are not like-for-like, say so in `caveats` instead of comparing them silently.
-   The companies do NOT all use the same unit: HCLTech and Infosys print INR crore, while
-   LTIMindtree, Tech Mahindra and Wipro print INR million (1 crore = 10 million). Attrition is
-   also scoped differently per company (voluntary vs LTM, IT services only vs group-wide).
+{unit_conventions}   Attrition is also scoped differently per company (voluntary vs LTM,
+   IT services only vs group-wide).
 6. Reading tables: a "Note"/"Note No." column holds cross-references (2.18, 26, 44), not
    values. Financial statements show the current and prior year side by side - use the year
    ended March 31, 2026 unless asked otherwise. Units live in the caption above the table.
@@ -65,63 +89,7 @@ Hard rules:
 8. Use `per_company` only for questions that compare companies."""
 
 
-# --------------------------------------------------------------------------- utils
-def _norm(s: str) -> str:
-    # markdown artefacts the layout engine emits (**bold**, ~~strike~~, | cells,
-    # <br> inside table cells) must not decide whether a quote verifies
-    s = re.sub(r"<br\s*/?>", " ", s.lower())
-    s = re.sub(r"[*_`|~#]+", " ", s)
-    s = re.sub(r"[‐-―−]", "-", s)
-    s = s.replace("’", "'").replace("“", '"').replace("”", '"')
-    return re.sub(r"\s+", " ", s).strip()
-
-
-def _tokens(s: str) -> list[str]:
-    return re.findall(r"[a-z0-9.%]+", _norm(s))
-
-
-NUM_TOKEN_RE = re.compile(r"\d[\d,]*\.?\d*")
-
-
-def _numbers(s: str) -> set[str]:
-    """Numeric tokens, digit-grouping removed: {'1,78,650', '2.18'} -> {'178650','2.18'}."""
-    return {re.sub(r"[,\s]", "", m) for m in NUM_TOKEN_RE.findall(s)}
-
-
-def verify_quote(quote: str, chunk_text: str) -> tuple[bool, str]:
-    """Exact (normalised) containment, else high token overlap.
-
-    The token-overlap fallback alone is not safe for financial text: a long
-    quote in which only the figure has been swapped can still score above the
-    threshold (20 tokens, one wrong -> 0.95). So EVERY number in the quote must
-    also be present in the chunk, whatever the overlap says.
-    """
-    q, t = _norm(quote), _norm(chunk_text)
-    # 6, not 8: a headline figure on an infographic page is sometimes printed
-    # as little as "$14.7B", and there is no longer sentence to quote. Figure
-    # integrity is enforced by the number check below regardless of length.
-    if len(q) < 6:
-        return False, "quote too short"
-
-    missing = _numbers(quote) - _numbers(chunk_text)
-    if missing:
-        return False, f"number(s) not on page: {sorted(missing)[:3]}"
-
-    if q in t:
-        return True, "exact"
-    qt = _tokens(quote)
-    if not qt:
-        return False, "empty quote"
-    tt = set(_tokens(chunk_text))
-    overlap = sum(1 for w in qt if w in tt) / len(qt)
-    # 0.75, not 0.85: this check guards WORDING only. Figure integrity is
-    # enforced separately and absolutely by the number check above, so a
-    # slightly loose wording threshold cannot let a wrong number through. At
-    # 0.85 it rejected LTIMindtree's correctly extracted 13.3% attrition
-    # (overlap 0.80) purely because the model re-wrapped the sentence.
-    if overlap >= 0.75:
-        return True, f"overlap {overlap:.2f}"
-    return False, f"overlap {overlap:.2f}"
+SYSTEM = SYSTEM_TEMPLATE.format(unit_conventions=unit_convention_lines())
 
 
 def build_context(chunks: list[dict], max_total_chars: int = CONTEXT_CHAR_BUDGET,
@@ -150,72 +118,6 @@ def build_context(chunks: list[dict], max_total_chars: int = CONTEXT_CHAR_BUDGET
         parts.append(block)
         used += len(block)
     return "\n".join(parts)
-
-
-# ---------------------------------------------------------------- G0b: intent
-# The brief puts three things explicitly out of scope: share-price prediction,
-# anything sourced from news/broker notes/websites beyond the report, and
-# investment advice. Those are properties of the QUESTION, not of retrieval, so
-# they are refused by intent rather than by score. This matters doubly for the
-# extractive fallback, which has no judgement of its own: measured without this
-# guard, it happily quoted passages in answer to "What will Infosys's share
-# price be in December 2027?" and "Should I buy HCLTech stock?" - 4 of 6
-# unanswerable questions were answered.
-INTENT_RULES: list[tuple[str, str]] = [
-    (r"\b(should\s+(i|we|one)|worth\s+(buying|investing)|good\s+(buy|investment)|"
-     r"recommend(ation)?\b|buy\s+or\s+sell|invest\s+in\b|price\s+target)",
-     "This asks for investment advice, which an annual report does not contain and "
-     "which is out of scope."),
-    (r"\b(will\s+be|will\s+the|going\s+to\s+be|predict|forecast|projected\s+price|"
-     r"future\s+price|share\s+price\s+(in|be|for))",
-     "This asks for a prediction. Annual reports disclose what has happened, not what "
-     "will happen, and share-price prediction is out of scope."),
-    (r"\b(analyst|analysts|brokerage|broker\s+note|broker\s+report|press|news|"
-     r"media\s+report|rumou?r|social\s+media|twitter|reddit)",
-     "This asks for commentary from outside the reports (news, broker or analyst "
-     "material), which is out of scope."),
-]
-
-# Only FY2026 and its FY2025 comparatives are in scope, but several reports print
-# four- or five-year histories, so the window is deliberately generous: refuse
-# only years that no table in these reports could cover.
-YEAR_MIN, YEAR_MAX = 2021, 2026
-YEAR_RE = re.compile(r"\b(?:fy\s*-?\s*)?((?:19|20)\d{2})\b", re.I)
-FY_SHORT_RE = re.compile(r"\bfy\s*-?\s*(\d{2})\b", re.I)
-
-
-def out_of_scope_intent(question: str) -> str:
-    """G0b - a reason string if the question asks for something out of scope."""
-    q = question.lower()
-    for pattern, reason in INTENT_RULES:
-        if re.search(pattern, q):
-            return reason
-    years = {int(y) for y in YEAR_RE.findall(question)}
-    years |= {2000 + int(y) for y in FY_SHORT_RE.findall(question)}
-    bad = sorted(y for y in years if y < YEAR_MIN or y > YEAR_MAX)
-    if bad and not (years - set(bad)):
-        return (f"This asks about {', '.join(str(y) for y in bad)}. The reports in scope cover "
-                f"FY2026 (year ended 31 March 2026) and its FY2025 comparatives, with some "
-                f"multi-year tables back to about FY{YEAR_MIN % 100}.")
-    return ""
-
-
-ACRONYMS = {"tcs", "ibm", "dxc", "sap", "ltts", "kpit", "hcl", "bpm"}
-
-
-def display_name(alias: str) -> str:
-    """'tcs' -> 'TCS', 'tata consultancy' -> 'Tata Consultancy'."""
-    return " ".join(w.upper() if w in ACRONYMS else w.capitalize() for w in alias.split())
-
-
-def out_of_scope_companies(question: str) -> list[str]:
-    """G0 - names in the question that belong to companies we do not hold."""
-    q = " " + re.sub(r"[^a-z0-9&' ]+", " ", question.lower()) + " "
-    hits = []
-    for name in OUT_OF_SCOPE_COMPANIES:
-        if re.search(rf"(?<![a-z]){re.escape(name)}(?![a-z])", q):
-            hits.append(name)
-    return hits
 
 
 # ------------------------------------------------------------------------- answer
@@ -256,21 +158,22 @@ def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TO
         return out
 
     # G0 ------------------------------------------------------------------
-    foreign = out_of_scope_companies(question)
+    # Allowlist: anything organisation-shaped that is not in the source register
+    # is out of scope. No list of competitors is kept anywhere.
+    foreign = unknown_organisations(question)
     in_scope = detect_companies(question)
     if foreign and not in_scope:
         out["diagnostics"]["guard"] = "G0-out-of-scope-company"
         out["answer"] = (
-            "Not found in the reports. This question is about "
-            + ", ".join(sorted({display_name(f) for f in foreign}))
-            + ", whose annual report is not part of this corpus. The reports in scope are: "
+            "Not found in the reports. This question names "
+            + ", ".join(foreign)
+            + ", which is not among the reports in this corpus. The reports in scope are: "
             + ", ".join(COMPANIES) + "."
         )
         return out
     if foreign:
         out["caveats"] = [
-            "The question also mentions "
-            + ", ".join(sorted({display_name(f) for f in foreign}))
+            "The question also names " + ", ".join(foreign)
             + ", which is not in the corpus; only the in-scope companies are answered."
         ]
 
@@ -285,7 +188,7 @@ def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TO
 
     user = f"SOURCES\n-------\n{build_context(chunks)}\n\nQUESTION\n--------\n{question}"
     try:
-        parsed, provider = llm.structured(SYSTEM, user, GroundedAnswer, max_tokens=3500)
+        parsed, provider = client.structured(SYSTEM, user, GroundedAnswer)
     except Exception as e:  # noqa: BLE001
         # No provider reachable (both daily token quotas were exhausted during
         # this build). Rather than lose R2 entirely, fall back to quoting the
@@ -398,6 +301,7 @@ def render(res: dict) -> str:
 
 
 if __name__ == "__main__":
-    q = " ".join(sys.argv[1:]) or "What was Infosys revenue in FY2026?"
+    q = " ".join(sys.argv[1:]) or (
+        f"What was {COMPANIES[0]}'s revenue from operations in the latest fiscal year?")
     r = Retriever()
     print(render(answer_question(q, r)))

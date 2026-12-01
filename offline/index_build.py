@@ -3,6 +3,12 @@
 Usage:  python src/index_build.py [bge-m3|qwen3-0.6b]
 """
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):          # allow `python offline/ingest.py`
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import json
 import sys
 import time
@@ -10,9 +16,8 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from config import CHUNKS_JSONL, EMB_NPY, EMBED_MODEL, EMBED_MODELS  # noqa: E402
-import embedder  # noqa: E402
+from offline import embedder
+from offline.settings import CHUNKS_JSONL, EMBED_MODEL, EMBED_MODELS, emb_path
 
 
 def build(model_name: str) -> None:
@@ -22,7 +27,7 @@ def build(model_name: str) -> None:
     t0 = time.time()
     vecs = embedder.encode(model_name, texts, is_query=False, batch_size=24, show=True)
     dt = time.time() - t0
-    out = Path(str(EMB_NPY).format(model=model_name))
+    out = emb_path(model_name)
     np.save(out, vecs)
     print(f"[index] {vecs.shape} in {dt:.1f}s ({len(texts)/dt:.1f} chunks/s) -> {out}")
 

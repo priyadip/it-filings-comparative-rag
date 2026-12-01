@@ -1,0 +1,88 @@
+# Provider-independent LLM configuration.
+#
+# `online/` contains NO platform-specific code. Every call goes through LiteLLM,
+# which speaks one OpenAI-shaped protocol to ~100 backends, and everything that
+# differs between Groq, Google AI Studio, NVIDIA NIM, OpenRouter, a local vLLM
+# server or an in-process model is described *here* instead of in Python.
+#
+# Adding a provider is a YAML edit, not a code change: give it a LiteLLM model
+# string, the env var holding its key, and whatever limits it enforces.
+
+defaults:
+  temperature: 0.0
+  max_output_tokens: 3500
+  attempts_per_provider: 3
+  retry_base_seconds: 20        # a per-minute token window needs ~60s, not 1.5s
+  max_retry_wait_seconds: 90
+
+# Failover order. The first provider that returns a schema-valid answer wins.
+# `local` is last: unlimited and private, but slower than a hosted endpoint.
+order: [groq, gemini, local]
+
+providers:
+
+  groq:
+    model: groq/openai/gpt-oss-120b
+    api_key_env: GROQ_API_KEY
+    reasoning: true
+    reasoning_effort: low
+    max_output_tokens: 3500
+    structured_mode: json          # NOT tool-calling: see note
+    limits:
+      tokens_per_minute: 8000
+      tokens_per_day: 200000
+      requests_per_minute: 1000
+    notes: >
+      Reasoning model - the budget must cover hidden reasoning or `content`
+      comes back empty. Tool-calling mode is rejected server-side with HTTP 400
+      when the model improvises field names, and that rejection happens before
+      the structured-output library can repair it, so JSON mode is used instead.
+      Both limits are real and both were hit during the build; the daily one
+      cannot be waited out inside a run.
+
+  gemini:
+    model: gemini/gemini-3-flash-preview
+    api_key_env: GOOGLE_API_KEY
+    reasoning: true
+    max_output_tokens: 16000
+    structured_mode: json
+    extra:
+      api_version: v1beta
+    limits:
+      tokens_per_minute: null
+      tokens_per_day: null
+      requests_per_minute: null
+    notes: >
+      A thinking model: its reasoning is billed against max_output_tokens, so a
+      budget sized for the JSON alone truncates mid-object. Newer flash ids
+      (3.8, 3.5, flash-latest) answer HTTP 503 on a free key, and 2.5-flash is
+      404 for new keys. The SDK defaults to API version v1, where this model
+      does not exist - hence v1beta.
+
+  # In-process local model. No network, no key, no quota: the backstop when
+  # every hosted provider is rate-limited.
+  local:
+    runtime: local
+    model: Qwen/Qwen2.5-14B-Instruct
+    dtype: bfloat16
+    max_output_tokens: 2048
+    reasoning: false
+    structured_mode: json
+    limits: {}
+    notes: >
+      Chosen for this machine (50.8 GB VRAM): 14B at bfloat16 fits with room to
+      spare alongside the retrieval models, and follows a JSON schema far more
+      reliably than the 0.5B/1.5B models already cached. Override with
+      RAG_LOCAL_MODEL.
+
+  # --- Not configured here, but supported with no code change: -------------
+  # nvidia:
+  #   model: nvidia_nim/meta/llama-3.3-70b-instruct
+  #   api_key_env: NVIDIA_API_KEY
+  # openrouter:
+  #   model: openrouter/qwen/qwen-2.5-72b-instruct
+  #   api_key_env: OPENROUTER_API_KEY
+  # vllm_server:
+  #   model: openai/Qwen2.5-14B-Instruct
+  #   api_base: http://localhost:8000/v1
+  #   api_key_env: VLLM_API_KEY

@@ -8,6 +8,12 @@ Annual-report specific tokenizer choices:
     keeps finance terms like "EBIT" and "attrition" intact.
 """
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):          # allow `python offline/ingest.py`
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import math
 import re
 from collections import Counter, defaultdict
@@ -52,8 +58,10 @@ class BM25:
     """k1/b are the standard Okapi defaults; b is slightly lowered because
     table chunks are short and should not be over-rewarded for brevity."""
 
-    def __init__(self, docs: list[str], k1: float = 1.5, b: float = 0.6):
-        self.k1, self.b = k1, b
+    def __init__(self, docs: list[str], k1: float | None = None, b: float | None = None):
+        from offline.settings import BM25_B, BM25_K1
+        self.k1 = BM25_K1 if k1 is None else k1
+        self.b = BM25_B if b is None else b
         self.postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
         self.doc_len: list[int] = []
         for i, d in enumerate(docs):

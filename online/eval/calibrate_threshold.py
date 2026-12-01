@@ -6,15 +6,19 @@ unanswerable ones well below it; the script prints the separation and the
 threshold that maximises correct decisions.
 """
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src"))
-from retriever import Retriever  # noqa: E402
+from offline.retriever import Retriever
 
-GOLD = Path(__file__).parent / "gold_questions.json"
+GOLD = Path(__file__).resolve().parent.parent.parent / "offline" / "eval" / "gold_questions.json"
 
 
 def main() -> None:

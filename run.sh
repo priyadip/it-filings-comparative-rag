@@ -1,26 +1,69 @@
 #!/usr/bin/env bash
-# End-to-end build. Usage: ./run.sh [all|ingest|chunk|index|metrics|eval|app]
+# End-to-end build and checks.
+#
+#   ./run.sh all        ingest -> chunk -> index -> metrics -> all evals
+#   ./run.sh app        start the Streamlit UI
+#   ./run.sh guards     run every guardrail suite (fast, no LLM)
+#
+# Stages are grouped the way the code is:
+#   offline/  everything before an LLM is involved
+#   online/   the LLM call and its guardrails (provider-independent)
+#   ui/       Streamlit
 set -euo pipefail
 cd "$(dirname "$0")"
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate mlnb
 
 step="${1:-all}"
-run_ingest()  { python -I src/ingest.py; }
-run_chunk()   { python -I src/chunker.py; }
-run_index()   { python -I src/index_build.py "${2:-bge-m3}"; }
-run_metrics() { python -I src/metrics_extract.py; }
-run_eval()    { python -I eval/run_eval.py; }
-run_app()     { streamlit run src/app.py; }
+model="${2:-}"
+
+# ---- offline ---------------------------------------------------------------
+ingest()    { python offline/ingest.py; }
+chunk()     { python offline/chunker.py; }
+index()     { python offline/index_build.py ${model:+"$model"}; }
+gold()      { python offline/eval/build_gold_pages.py; }
+eval_retr() { python offline/eval/run_retrieval_eval.py; }
+
+# ---- online ----------------------------------------------------------------
+metrics()   { python online/metrics_extract.py; }
+eval_ans()  { python online/eval/run_answer_eval.py; }
+calibrate() { python online/eval/calibrate_threshold.py; }
+providers() { python online/client.py; }
+
+# ---- guardrails (cheap; no LLM) -------------------------------------------
+guards() {
+  python offline/eval/test_offline_guards.py
+  python online/eval/test_guards.py
+  python ui/eval/test_ui_data.py
+}
+
+# ---- ui --------------------------------------------------------------------
+app()       { streamlit run ui/app.py; }
 
 case "$step" in
-  ingest)  run_ingest ;;
-  chunk)   run_chunk ;;
-  index)   run_index "$@" ;;
-  metrics) run_metrics ;;
-  eval)    run_eval ;;
-  app)     run_app ;;
-  all)     run_ingest; run_chunk; run_index; run_metrics; run_eval
-           echo "Build complete. Start the UI with: ./run.sh app" ;;
-  *) echo "unknown step: $step"; exit 1 ;;
+  ingest)     ingest ;;
+  chunk)      chunk ;;
+  index)      index ;;
+  gold)       gold ;;
+  metrics)    metrics ;;
+  guards)     guards ;;
+  eval-retrieval) eval_retr ;;
+  eval-answers)   eval_ans ;;
+  calibrate)  calibrate ;;
+  providers)  providers ;;
+  eval)       eval_retr; eval_ans ;;
+  app)        app ;;
+  all)
+    ingest; chunk; index; metrics
+    guards
+    eval_retr; eval_ans
+    echo "Build complete. Start the UI with: ./run.sh app"
+    ;;
+  *)
+    echo "unknown step: $step"
+    echo "steps: all | ingest | chunk | index [model] | gold | metrics | guards |"
+    echo "       eval | eval-retrieval | eval-answers | calibrate | providers | app"
+    exit 1 ;;
 esac

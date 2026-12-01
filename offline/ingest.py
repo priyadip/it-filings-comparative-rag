@@ -11,6 +11,12 @@ Why two text views per page?
 Output: data/pages.jsonl, one JSON object per page.
 """
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):          # allow `python offline/ingest.py`
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import json
 import re
 import sys
@@ -19,8 +25,7 @@ import time
 import pymupdf
 import pymupdf4llm
 
-sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
-from config import DOCS_DIR, PAGES_JSONL, SOURCES  # noqa: E402
+from offline.settings import DOCS_DIR, PAGES_JSONL, SOURCES, TABLE_STRATEGY
 
 PRINTED_PAGE_RE = re.compile(r"(?:^|\n)\s*(\d{1,3})\s*(?:\n|$)")
 
@@ -63,7 +68,7 @@ def ingest_one(src: dict) -> list[dict]:
     md_pages = pymupdf4llm.to_markdown(
         str(path),
         page_chunks=True,          # one dict per page
-        table_strategy="lines_strict",
+        table_strategy=TABLE_STRATEGY,
         show_progress=False,
     )
     print(f"  markdown: {len(md_pages)} pages in {time.time()-t0:.1f}s", flush=True)

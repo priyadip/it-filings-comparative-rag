@@ -11,6 +11,12 @@ Usage:  python eval/build_gold_pages.py            # rewrite gold_pages
         python eval/build_gold_pages.py --check     # verify only, no write
 """
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import json
 import re
 import sys
@@ -18,36 +24,17 @@ from pathlib import Path
 
 import pymupdf
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src"))
-from config import DOCS_DIR, SOURCES  # noqa: E402
+from offline.settings import DOCS_DIR, SOURCES
 
 GOLD = Path(__file__).parent / "gold_questions.json"
 
-# question id -> {company: defining figure, or several figures}
-#
-# A15 is the cautionary entry. It was first anchored to "4,763.8" - LTIMindtree's
-# total USD revenue - for a question about revenue BY GEOGRAPHY. That is simply
-# the wrong anchor: the geography disclosure lives in the MD&A chart (the
-# 73.4 / 14.9 / 11.7 split and the +4.0% / +12.4% / +11.6% growth rates, both on
-# PDF p.100) and in the segment note (absolute figures, PDF p.257, which the old
-# anchor never listed). The system cited p.100 and p.257 and was scored as half
-# wrong for it. The anchor is corrected here; the system's answer was right.
-ANCHORS: dict[str, dict[str, str | list[str]]] = {
-    "A1":  {"HCLTech": "130,144"},
-    "A2":  {"Infosys": "1,78,650"},
-    "A3":  {"LTIMindtree": "423,076"},
-    "A4":  {"Wipro": "926,240"},
-    "A5":  {"Tech Mahindra": "568,154"},
-    "A6":  {"Infosys": "1,78,650", "Wipro": "926,240", "HCLTech": "130,144"},
-    "A7":  {"HCLTech": "12.5"},
-    "A8":  {"Tech Mahindra": "12.1"},
-    "A9":  {"LTIMindtree": "13.3"},
-    "A10": {"Tech Mahindra": "147,623"},
-    "A11": {"HCLTech": "2,27,181"},
-    "A12": {"HCLTech": "12.5", "Tech Mahindra": "12.1", "LTIMindtree": "13.3"},
-    "A15": {"LTIMindtree": ["73.4", "310,583"]},
-}
+# Ground truth lives in gold_questions.json (the `anchors` field of each
+# question), not in this file: adding a company's questions must not require a
+# code change. A15 is the cautionary entry - it was first anchored to the total
+# USD revenue for a question about revenue BY GEOGRAPHY, which scored a correct
+# answer as half wrong until the anchor was fixed.
+def anchors_for(q: dict) -> dict[str, str | list[str]]:
+    return q.get("anchors") or {}
 
 
 def flat_pages(company: str) -> list[str]:
@@ -63,7 +50,7 @@ def main() -> None:
     gold = json.loads(GOLD.read_text())
     cache: dict[str, list[str]] = {}
     for q in gold["answerable"]:
-        anchors = ANCHORS.get(q["id"])
+        anchors = anchors_for(q)
         if not anchors:
             continue
         new: dict[str, list[int]] = {}
