@@ -154,3 +154,45 @@ hypothetical.
     them: the best one gets 17/21. So the threshold was left deliberately
     permissive and a separate guard (G0) refuses by company name, with quote
     and number verification (G2/G3) doing the real work.
+
+## Units and the chart (the two errors that would have put a wrong bar on screen)
+
+19. **The model reported a Note-number as a revenue figure.**
+    Asked for Infosys's revenue from the consolidated P&L, it returned
+    `value_as_printed: "2.18"`, `unit: "crore"` — the **Note No.** column of the
+    table, not the amount. V1 (quote verifies) and V2 (digits are on the page)
+    both pass, because 2.18 really is printed there. Fixed two ways: the
+    extraction prompt now names the trap explicitly ("a Note/Note No. column
+    holds cross-references, not values"), and a plausibility band per metric
+    (V4) rejects a revenue of 2.18 INR crore outright.
+
+20. **The model labelled Wipro's revenue INR crore; Wipro prints INR million.**
+    `926,240` is correct and on the cited page (PDF p.284), but calling it crore
+    instead of million overstates Wipro by 10x and would have made it the
+    largest company in the chart. Neither V2 nor V4 catches it — 926,240 crore
+    is not absurd on its face. Root cause: the page *does* print
+    "(` in millions, except share and per share data, unless otherwise stated)",
+    but the layout engine emitted that line outside the table block, so the
+    chunk the model saw contained no unit at all and it guessed.
+    Fixed at source and defensively:
+      * `chunker.unit_declarations()` scans the whole page for unit statements
+        and attaches them to every table chunk on that page ("Units on this
+        page: ..."). Verified on all five consolidated P&L pages.
+      * V5 cross-checks the reported unit against the unit the source register
+        records for that company, and rejects a contradiction.
+      * the revenue band was tightened to 5,000-400,000 INR crore (the largest
+        of these five companies is Infosys at 1,78,650 crore).
+
+## Rate limits
+
+21. **Metric extraction ran at ~2.5 minutes per call.**
+    Not a model problem: the Groq key is capped at **8,000 tokens per minute**
+    (`x-ratelimit-limit-tokens: 8000`), and 12 untrimmed passages came to about
+    7k tokens, so a single question consumed nearly the whole per-minute
+    allowance and the SDK waited for the window to reset. A direct one-line
+    request to the same model returned in 0.6 s, which is what ruled the model
+    out as the cause. Fixed with a context budget (`CONTEXT_CHAR_BUDGET`, and a
+    tighter one for single-metric extraction): the same extraction then took
+    **2.2 s instead of ~150 s**, with no loss of accuracy — the passages are
+    already ranked, so what gets trimmed is the tail the cross-encoder liked
+    least.

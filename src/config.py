@@ -48,6 +48,7 @@ SOURCES = [
         "url": "https://www.hcltech.com/investors/annual-reports",
         "downloaded": "2026-12-01",
         "reporting_currency": "INR crore / USD mn",
+        "inr_unit": "INR crore",   # unit its financial statements are printed in
     },
     {
         "company": "Infosys",
@@ -59,6 +60,7 @@ SOURCES = [
         "url": "https://www.infosys.com/investors/reports-filings/annual-report.html",
         "downloaded": "2026-12-01",
         "reporting_currency": "INR crore / USD mn",
+        "inr_unit": "INR crore",   # unit its financial statements are printed in
     },
     {
         "company": "LTIMindtree",
@@ -70,6 +72,7 @@ SOURCES = [
         "url": "https://www.ltimindtree.com/investors/financial-information/",
         "downloaded": "2026-12-01",
         "reporting_currency": "INR million / USD mn",
+        "inr_unit": "INR million",   # unit its financial statements are printed in
     },
     {
         "company": "Tech Mahindra",
@@ -81,6 +84,7 @@ SOURCES = [
         "url": "https://www.techmahindra.com/investors/financial-and-annual-reports/",
         "downloaded": "2026-12-01",
         "reporting_currency": "INR crore / USD mn",
+        "inr_unit": "INR million",   # unit its financial statements are printed in
     },
     {
         "company": "Wipro",
@@ -92,6 +96,7 @@ SOURCES = [
         "url": "https://www.wipro.com/investors/",
         "downloaded": "2026-12-01",
         "reporting_currency": "INR million / USD mn",
+        "inr_unit": "INR million",   # unit its financial statements are printed in
     },
 ]
 
@@ -159,4 +164,15 @@ CONTEXT_TOP = 12            # how many chunks are shown to the LLM. 8 was too fe
                             # quota, 8 gives each company under 3 slots, and
                             # Wipro's consolidated P&L lands 4th in its branch,
                             # so the comparison lost a company. 12 fixes it.
-ABSTAIN_RERANK_SCORE = -2.0  # max cross-encoder logit below this => "not found"
+ABSTAIN_RERANK_SCORE = -2.0  # max cross-encoder logit below this => "not found".
+                            # Deliberately permissive: calibration showed the
+                            # answerable (+0.24..+7.93) and unanswerable
+                            # (-0.47..+4.08) score ranges overlap, so G0/G2/G3
+                            # carry the refusal logic, not this threshold.
+
+# Context budget. The Groq key is capped at 8,000 TOKENS PER MINUTE, and 12
+# untrimmed passages came to ~7k tokens - one question per 2.5 minutes. These
+# caps keep a question near ~3.5k tokens without dropping anything the
+# cross-encoder ranked highly.
+CONTEXT_CHAR_BUDGET = 14000
+CONTEXT_CHUNK_CHARS = 2000

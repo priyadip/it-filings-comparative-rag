@@ -93,16 +93,28 @@ chunks.jsonl
    ├── BM25 (from scratch, digit-grouping-aware tokenizer)
    └── dense: bge-m3, normalised, cosine via one matmul
    ▼
-per-company retrieval branches → RRF fusion → bge-reranker-v2-m3 cross-encoder
-   │                                           (also the abstention signal)
+per company:  focused query → domain expansion → BM25 + dense per variant
+              → RRF  →  shortlist = union of each retriever's top-K
    ▼
-grounded generation (Groq gpt-oss-120b → Gemini fallback)
-   │  G1 abstain if best relevance < threshold
-   │  G2 every quote verified against the page it claims to come from
+bge-reranker-v2-m3 cross-encoder, each branch judged against its own query
+   │            (raw logits; also the abstention signal)
+   ▼
+grounded generation — Instructor + Pydantic (Groq gpt-oss-120b → Gemini)
+   │  G0 refuse by name if the question is about a company we do not hold
+   │  G1 abstain if best relevance < threshold (deliberately permissive)
+   │  G2 every quote verified against the page it claims to come from,
+   │     and every number in the quote must appear on that page
    │  G3 fail closed: no verified citation ⇒ "not found in the reports"
    ▼
 answer + citations    |    verified metrics → charts
 ```
+
+The Pydantic schemas in [`src/schemas.py`](src/schemas.py) are part of the grounding
+contract, not boilerplate: an answer that is not `not_found` **must** carry at least one
+citation, a `not_found` answer may not also carry prose, and a citation must name a
+source id that was in the prompt with a quote long enough to check. When the model
+violates one, Instructor re-prompts it with the validation error, so a malformed answer
+is repaired rather than silently degrading into a refusal.
 
 ### Why these components (measured, not assumed)
 
@@ -113,29 +125,65 @@ answer + citations    |    verified metrics → charts
 | **BM25 + dense hybrid** | either alone | Annual-report questions mix rare exact tokens (`2,27,181`, `EBIT`) with paraphrase (`how many people work there`). BM25 nails the first, dense the second. Scores from the two are not comparable, so they are fused by **rank** (RRF), not by score. See the ablation in `eval/RESULTS.md`. |
 | **Local `bge-m3`** dense | `gemini-embedding-001`, `Qwen3-Embedding-0.6B` | The Gemini chat endpoints returned HTTP 503 repeatedly on this key, so an API on the query path would make retrieval fail with the quota. `bge-m3` runs on the GPU, is reproducible, and has no rate limit. Qwen3-Embedding-0.6B is also downloaded and benchmarked head-to-head by `eval/run_eval.py`. |
 | **`bge-reranker-v2-m3`** cross-encoder | fused score only | It both reorders the shortlist and provides an *absolute* relevance number, which is what makes a principled refusal possible instead of a similarity threshold that drifts per query. |
-| **Per-company branches with a quota** | one global ranking | Without it, a three-way comparison returns eight passages from whichever report happens to word things best, and one company silently disappears from the answer. |
+| **Per-company branches with a quota** | one global ranking | Without it, a three-way comparison returns passages from whichever report happens to word things best, and one company silently disappears from the answer. Each branch also gets its *own* focused query, and is reranked against that query — judged against the full three-company question, every Wipro passage scored negative while HCLTech's scored +3.76. |
+| **Shortlist = union of each retriever's top-K** | fused top-N only | RRF is a good *ranker* but a poor *recall* mechanism. Wipro's consolidated P&L is dense-rank 1 … 11 but BM25-rank 2,526, so RRF buried it below 24 other chunks and the cross-encoder never saw it — though it scores that page best of all. |
+| **Deterministic query expansion** | LLM query rewriting | A fixed synonym map for annual-report vocabulary (FY26↔FY2026, attrition↔voluntary/LTM, headcount↔total employees) costs no API call and no latency, and is reproducible. |
+| **Instructor + Pydantic** | hand-rolled JSON parsing | Validation happens before we see the output and failures are re-prompted automatically, so the grounding invariants are enforced on every call instead of re-checked at each call site. |
 | **Groq `gpt-oss-120b`, Gemini fallback** | single provider | Measured availability: Groq was consistently up; `gemini-3.8-flash`, `gemini-3.5-flash` and `gemini-flash-latest` all answered 503, and `gemini-2.5-flash` is 404 for new keys. Failover is automatic. |
 
 ---
 
 ## 4. Grounding, citations and refusal
 
-Three guards sit between retrieval and the user. All three are visible in the UI, so a
-judge can see *which* one fired.
+Four guards sit between retrieval and the user. Each is visible in the UI, so you can
+see *which* one fired.
 
-1. **G1 — low relevance.** If the best cross-encoder score for the question falls below
-   the threshold, the system refuses before calling an LLM.
-2. **G2 — quote verification.** The model must return a verbatim quote plus the source
+1. **G0 — out-of-scope company.** A question about a company whose report is not in the
+   corpus (TCS, Accenture, Cognizant, …) is refused by name, and the refusal says which
+   five reports *are* in scope.
+2. **G1 — low relevance.** If the best cross-encoder logit falls below the threshold,
+   the system refuses before calling an LLM. Deliberately permissive — see below.
+3. **G2 — quote verification.** The model must return a verbatim quote plus the source
    id for every claim. Each quote is checked against the text of *that* chunk
-   (whitespace/markup-normalised, with a token-overlap fallback). Citations that fail
-   are dropped and shown in the UI under "rejected".
-3. **G3 — fail closed.** If no citation survives G2, the prose is discarded and replaced
+   (whitespace/markup-normalised, with a token-overlap fallback) **and** every number in
+   the quote must appear on that page. Citations that fail are dropped and shown in the
+   UI under "rejected".
+4. **G3 — fail closed.** If no citation survives G2, the prose is discarded and replaced
    with *"not found in the reports"*. An untraceable answer is treated as no answer.
 
-Chart values go through a fourth check: the extracted number must **literally appear**
-on the cited page (digit-grouping-insensitive). A value that fails is written to
-`data/metrics.csv` with `verified=False` and its reason, and is excluded from the chart
-unless you tick the box to inspect it.
+### Why the threshold is not the refusal mechanism
+
+Calibrating the cross-encoder over the whole gold set
+([`eval/calibrate_threshold.py`](eval/calibrate_threshold.py)) showed the answerable and
+unanswerable score distributions **overlap**: answerable spans +0.24 … +7.93,
+unanswerable -0.47 … +4.08. *"What was TCS's revenue from operations in FY2026?"* scores
+**+4.08** — higher than 8 of the 15 answerable questions — because its wording matches
+our revenue pages almost exactly. The best single threshold gets 17/21. A system that
+refused on relevance alone would therefore either answer TCS questions from Infosys
+pages or refuse legitimate ones, which is why G0 refuses by name and G2/G3 do the real
+work.
+
+### Chart values are checked five ways
+
+A value only reaches a bar if:
+
+| | check | why it exists |
+|---|---|---|
+| **V1** | the quote verifies against the cited chunk | the claim must be traceable |
+| **V2** | the digits literally appear on that page | stops a plausible invented figure |
+| **V3** | the unit is recognised and converted to the chart's unit | ₹ crore vs ₹ million |
+| **V4** | the result falls in a plausible band for the metric | added after the model reported **`2.18`** as Infosys's revenue — the *Note-number column* of the P&L table, which passes V1 and V2 because 2.18 genuinely is printed on that page |
+| **V5** | the unit does not contradict the company's printed convention | added after the model labelled Wipro's `926,240` as **INR crore** when Wipro prints INR *million* — a 10× overstatement that V2 and V4 both wave through, because 926,240 crore is not absurd on its face |
+
+V5's root cause was structural and was also fixed at source: the unit line
+*"(₹ in millions, except share and per share data)"* is printed on Wipro's P&L page but
+the layout engine emitted it outside the table block, so the extractor had no unit and
+guessed. The chunker now scans each page for unit declarations and attaches them to
+every table chunk on that page (`Units on this page: …`). The register cross-check
+stays as the backstop.
+
+Values that fail any check are written to `data/metrics.csv` with `verified=False` and
+the reason, and are excluded from the chart unless you tick the box to inspect them.
 
 ---
 
@@ -188,14 +236,21 @@ src/chunker.py          structure-aware chunking; tables kept whole
 src/bm25.py             Okapi BM25 from scratch
 src/embedder.py         bge-m3 dense + bge-reranker-v2-m3 cross-encoder (GPU)
 src/index_build.py      dense index builder
-src/retriever.py        per-company branches -> RRF -> rerank -> quota
-src/llm.py              Groq primary, Gemini fallback, robust JSON extraction
-src/answer.py           grounded answering + G1/G2/G3 guards
-src/metrics_extract.py  chart values, verified by quote AND by digits-on-page
+src/retriever.py        focused per-company queries, expansion, RRF, union
+                        shortlist, per-branch reranking, per-company quota
+src/schemas.py          Pydantic models whose validators are the grounding
+                        contract (Instructor repairs violations)
+src/llm.py              Instructor clients: Groq primary, Gemini fallback
+src/answer.py           grounded answering + G0/G1/G2/G3 guards
+src/metrics_extract.py  chart values, verified four ways (V1-V4)
 src/page_tool.py        citation-audit CLI (show / grep / num)
 src/app.py              Streamlit UI
-eval/gold_questions.json, eval/build_gold_pages.py, eval/run_eval.py
-notes/FAILED_ATTEMPTS.md
+
+eval/gold_questions.json     15 answerable + 6 unanswerable, figures verified
+eval/build_gold_pages.py     derives complete gold pages from the PDFs
+eval/calibrate_threshold.py  measures the abstention threshold
+eval/run_eval.py             retrieval ablation + end-to-end behaviour
+notes/FAILED_ATTEMPTS.md     every dead end, with the measurement behind it
 ```
 
 ---

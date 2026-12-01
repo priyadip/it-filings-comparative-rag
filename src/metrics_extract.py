@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from config import COMPANIES, METRICS_CSV, METRICS_RAW  # noqa: E402
+from config import COMPANIES, METRICS_CSV, METRICS_RAW, SOURCES  # noqa: E402
 import llm  # noqa: E402
 from answer import build_context, verify_quote  # noqa: E402
 from retriever import Retriever  # noqa: E402
@@ -38,7 +38,9 @@ METRICS: dict[str, dict] = {
         "query": "total revenue from operations for the financial year consolidated statement of profit and loss",
         "hint": "Consolidated revenue from operations for FY2026 (year ended March 31, 2026). "
                 "Prefer the consolidated Statement of Profit and Loss or the financial highlights table.",
-        "plausible": (5_000.0, 1_000_000.0),
+        # INR crore. The largest of these five is Infosys at 1,78,650 crore, so
+        # anything above ~4 lakh crore is a unit error, not a company.
+        "plausible": (5_000.0, 400_000.0),
     },
     "revenue_usd": {
         "label": "Revenue",
@@ -144,6 +146,46 @@ def normalise(value_printed: str, unit: str, canonical: str):
     return v, unit or "?", f"unrecognised unit {unit!r}"
 
 
+INR_UNIT = {s["company"]: s["inr_unit"] for s in SOURCES}
+
+
+def unit_family(unit: str) -> str | None:
+    """'crore' / 'million' / 'usd' / 'pct' / 'count', or None if unrecognised."""
+    u = (unit or "").lower()
+    if "%" in u or "percent" in u:
+        return "pct"
+    if "usd" in u or "us$" in u or "dollar" in u:
+        return "usd"
+    for fam in ("crore", "lakh", "billion", "million", "thousand"):
+        if fam in u:
+            return fam
+    if any(w in u for w in ("employee", "people", "headcount", "count", "number")):
+        return "count"
+    return None
+
+
+def unit_contradicts_register(company: str, unit: str, canonical: str) -> str:
+    """V5 - cross-check the reported unit against the report's own convention.
+
+    Wipro prints its financial statements in INR million; Infosys and HCLTech in
+    INR crore. When the unit line falls outside the retrieved chunk the model has
+    to guess, and it guessed "INR crore" for Wipro's 926,240 - a 10x error that
+    V2 (the digits are on the page) and V4 (926,240 crore is not absurd) both
+    wave through. The source register records what each company actually prints,
+    so the contradiction is caught deterministically.
+    """
+    if canonical not in ("INR crore",):
+        return ""
+    fam = unit_family(unit)
+    if fam in (None, "pct", "count", "usd"):
+        return ""
+    declared = unit_family(INR_UNIT.get(company, ""))
+    if declared and fam != declared:
+        return (f"unit {unit!r} contradicts {company}'s printed reporting unit "
+                f"({INR_UNIT[company]}) per the source register")
+    return ""
+
+
 def number_in_chunk(value_printed: str, chunk_text: str) -> bool:
     """V2 - the digits must actually occur on the cited page."""
     v = parse_number(value_printed)
@@ -170,8 +212,11 @@ def number_in_chunk(value_printed: str, chunk_text: str) -> bool:
 
 def extract_one(company: str, metric: str, retriever: Retriever) -> dict:
     spec = METRICS[metric]
+    # 6 passages, tightly budgeted: a single metric for a single company needs
+    # far less context than an open question, and the token-per-minute cap is
+    # the binding constraint on how fast all 25 extractions finish.
     chunks, diag = retriever.search(
-        f"{company} {spec['query']}", top_k=8, companies=[company], do_rerank=True
+        f"{company} {spec['query']}", top_k=6, companies=[company], do_rerank=True
     )
     row = {
         "company": company, "metric": metric, "metric_label": spec["label"],
@@ -184,7 +229,7 @@ def extract_one(company: str, metric: str, retriever: Retriever) -> dict:
         row["reason"] = "no candidate pages"
         return row
 
-    user = (f"SOURCES\n-------\n{build_context(chunks)}\n\n"
+    user = (f"SOURCES\n-------\n{build_context(chunks, max_total_chars=7000, max_chunk_chars=1600)}\n\n"
             f"COMPANY: {company}\nMETRIC: {spec['label']}\nDEFINITION: {spec['hint']}\n"
             f"EXPECTED UNIT: {spec['canonical_unit']} (report whatever unit is actually printed)")
     try:
@@ -215,7 +260,11 @@ def extract_one(company: str, metric: str, retriever: Retriever) -> dict:
         if val is not None else "unparseable"
     )
 
+    why_reg = unit_contradicts_register(company, d.unit, spec["canonical_unit"])
+
     reasons = []
+    if why_reg:
+        reasons.append(why_reg)
     if not ok_q:
         reasons.append(f"quote unverified ({why_q})")
     if not ok_n:
@@ -236,7 +285,7 @@ def extract_one(company: str, metric: str, retriever: Retriever) -> dict:
         quote=d.quote,
         canonical_unit=canon,
         note=note,
-        verified=bool(ok_q and ok_n and ok_mag),
+        verified=bool(ok_q and ok_n and ok_mag and not why_reg),
         reason="; ".join(reasons),
     )
     return row

@@ -1,13 +1,26 @@
-# Core (tested on Python 3.11, conda env `mlnb`)
+# Tested on Python 3.11 (conda env `mlnb`), CUDA GPU present.
+
+# --- PDF extraction ---
 pymupdf==2.2
 pymupdf4llm==2.2
 pymupdf_layout==2.2        # licensed layout/table engine used by pymupdf4llm 2.2
-sentence-transformers>=6.1
+
+# --- retrieval (all local; no embedding API on the query path) ---
+sentence-transformers>=6.1  # bge-m3 dense + bge-reranker-v2-m3 cross-encoder
 transformers>=5.18
 torch>=2.14
 numpy>=2.4
-pandas>=3.0
-plotly>=7.1
+# BM25 is implemented from scratch in src/bm25.py - no rank_bm25 / Lucene.
+# Vector search is a numpy matmul - no FAISS / Chroma needed at 12k chunks.
+
+# --- structured LLM output ---
+instructor>=1.18           # Pydantic-validated responses with automatic repair
+pydantic>=2.13
+jsonref                    # required by instructor for Gemini structured output
+groq>=1.7                  # primary provider
+google-genai>=3.6          # fallback provider
+
+# --- UI / data ---
 streamlit>=1.40
-groq>=1.7
-requests
+plotly>=7.1
+pandas>=3.0

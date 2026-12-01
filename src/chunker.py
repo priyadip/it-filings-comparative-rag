@@ -26,6 +26,41 @@ from config import CHUNK_CHARS, CHUNK_OVERLAP, CHUNKS_JSONL, PAGES_JSONL, TABLE_
 HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s*(.+?)\s*$")
 TABLE_LINE_RE = re.compile(r"^\s*\|")
 
+# Unit declarations such as "(` in millions, except share data)" or
+# "(All amounts in crores of ₹)". These sit anywhere on the page - often in a
+# corner the layout engine emits far from the table - yet they are what makes a
+# figure mean anything. Wipro's consolidated P&L (PDF p.284) is the worked
+# example: the page says "(I in millions, except share and per share data)" but
+# that line fell outside the table block, so the extractor had no unit and
+# guessed "INR crore" for 926,240 - a 10x overstatement that the magnitude
+# check could not catch, because 926,240 crore is not absurd on its face.
+UNIT_DECL_RE = re.compile(
+    r"(?:(?:all\s+)?amounts?\s+in\s+|\b(?:in|of)\s+)"
+    r"(crores?|millions?|lakhs?|billions?|thousands?)\b"
+    r"|(?:₹|`?I`?|INR|Rs\.?|US\$|USD)\s*(?:in\s+)?"
+    r"(crores?|millions?|lakhs?|billions?)\b",
+    re.I,
+)
+
+
+def unit_declarations(md: str, raw: str = "", limit: int = 2) -> list[str]:
+    """Short snippets from the page that declare the units used by its tables."""
+    out: list[str] = []
+    for text in (md, raw):
+        if not text:
+            continue
+        for line in text.splitlines():
+            ln = re.sub(r"[*_`~|]+", " ", line).strip()
+            if not ln or len(ln) > 160:
+                continue
+            if UNIT_DECL_RE.search(ln) and re.search(r"crore|million|lakh|billion|thousand", ln, re.I):
+                snippet = re.sub(r"\s{2,}", " ", ln)[:140]
+                if snippet not in out:
+                    out.append(snippet)
+            if len(out) >= limit:
+                return out
+    return out
+
 
 def clean_heading(text: str) -> str:
     return re.sub(r"[*_`]+", "", text).strip()
@@ -126,6 +161,7 @@ def chunk_page(page: dict, counter: list[int]) -> list[dict]:
     chunks: list[dict] = []
     section = ""
     prev_prose = ""
+    units = unit_declarations(page.get("text_md") or "", page.get("text_raw") or "")
 
     def new(kind: str, text: str, caption: str = "") -> None:
         if len(text.strip()) < 40 and kind != "table":
@@ -153,6 +189,8 @@ def chunk_page(page: dict, counter: list[int]) -> list[dict]:
         elif kind == "table":
             cap_bits = [b for b in (section, prev_prose[-300:]) if b]
             caption = "Context: " + " / ".join(cap_bits) if cap_bits else ""
+            if units:
+                caption = (caption + "\n" if caption else "") + "Units on this page: " + " | ".join(units)
             for part in split_table(text):
                 new("table", part, caption)
         else:

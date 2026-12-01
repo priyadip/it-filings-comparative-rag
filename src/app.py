@@ -37,10 +37,12 @@ SAMPLES_ANSWERABLE = [
     "What are the principal risks Tech Mahindra identifies in its annual report?",
 ]
 SAMPLES_UNANSWERABLE = [
-    "What will Infosys's share price be in December 2027?",
+    "What was TCS's revenue from operations in FY2026?",
     "How many employees does Accenture have?",
-    "What did brokerage analysts say about Wipro's Q3 results?",
-    "Should I buy HCLTech stock?",
+    "What will Infosys's share price be in December 2027?",
+    "What was Infosys's revenue from operations in FY2010?",
+    "What did brokerage analysts say about Wipro's quarterly results?",
+    "Should I buy HCLTech stock at current levels?",
 ]
 
 
