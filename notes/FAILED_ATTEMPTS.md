@@ -358,3 +358,37 @@ hypothetical.
     the unit declared on every page that carries a financial statement and
     taking the majority, rather than read once and trusted: **5/5 correct**.
     Where a signal can be counted across a document, count it.
+
+## Cross-company ranking questions
+
+34. **"Which company has the highest attrition?" cannot be answered by
+    retrieval, and three attempts proved it.**
+    A ranking question has to surface the SAME concept for EVERY company at
+    once, and nothing in a retrieval pipeline makes that happen:
+      * run as a single undifferentiated search it scored -2.96 and was refused
+        by G1, because no one passage answers a question about five reports;
+      * fanned out per company it answered "HCLTech, at 12.5%" from a single
+        citation - Wipro discloses 13.8%;
+      * with comparative framing stripped from each branch query it reached 3 of
+        5 companies and then picked LTIMindtree's **15.00%-25.09%**, which is
+        the actuarial assumption range from the gratuity note, not its 13.3%
+        attrition rate. Both are percentages on pages about employees, so
+        nothing in the retrieval signal distinguishes them.
+    The fix was not a better prompt. These questions are now answered from
+    `data/metrics.csv`, where each value has already passed V1-V5, is normalised
+    to one unit, and carries its page and quote - and the ordering is **computed
+    in Python**, so the model is never asked to compare numbers. Result: all
+    three ranking questions now cover 5/5 companies with correct ordering
+    (attrition: Wipro 13.8 > LTIMindtree 13.3 > Infosys 12.6 > HCLTech 12.5 >
+    Tech Mahindra 12.1) and each carries the per-company `basis`, so the fact
+    that one company reports IT-services-only LTM attrition and another
+    group-wide is stated rather than hidden.
+    The lesson generalises: when a question needs one fact per entity, serve it
+    from a verified table, and keep retrieval for the open questions where no
+    table exists.
+
+35. **Breaking the import cycle this exposed.**
+    Adding the ranking module made `answer -> aggregate -> metrics_extract ->
+    answer` a cycle. The real fault was older: `metrics_extract` importing
+    `build_context` from `answer` is backwards layering. Lifted into
+    `online/context.py`, which both now import.

@@ -33,7 +33,7 @@ from offline.retriever import Retriever
 from offline.settings import (COMPANIES, INR_UNIT, METRICS_CSV, METRICS_RAW,
                               load_yaml)
 from online import client
-from online.answer import build_context
+from online.context import build_context
 from online.guards import verify_quote
 from online.schemas import MetricExtraction
 

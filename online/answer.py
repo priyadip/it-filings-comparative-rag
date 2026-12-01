@@ -35,10 +35,11 @@ if __package__ in (None, ""):          # allow `python online/answer.py`
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from offline.retriever import Retriever, citation_of, detect_companies
-from offline.settings import (COMPANIES, CONTEXT_CHAR_BUDGET,
-                              CONTEXT_CHUNK_CHARS, CONTEXT_TOP, INR_UNIT)
+from offline.settings import COMPANIES, CONTEXT_TOP, INR_UNIT
 from online import client
 from online.extractive import extractive_answer
+from online.aggregate import aggregate_answer, wants_ranking
+from online.context import build_context
 from online.guards import (CORPUS_WIDE, OUT_OF_SCOPE, out_of_scope_intent,
                            scope_decision, verify_quote)
 from online.schemas import GroundedAnswer
@@ -101,35 +102,6 @@ Hard rules:
 SYSTEM = SYSTEM_TEMPLATE.format(unit_conventions=unit_convention_lines())
 
 
-def build_context(chunks: list[dict], max_total_chars: int = CONTEXT_CHAR_BUDGET,
-                  max_chunk_chars: int = CONTEXT_CHUNK_CHARS) -> str:
-    """Numbered sources, within a character budget.
-
-    The budget is not cosmetic. The Groq key used here is rate-limited to
-    8,000 tokens per MINUTE (`x-ratelimit-limit-tokens: 8000`), and 12 untrimmed
-    passages came to roughly 7k tokens - so each question consumed almost the
-    whole per-minute allowance and the SDK sat waiting for the window to reset,
-    at about 2.5 minutes per call. Trimming to this budget keeps several calls
-    per minute available and loses nothing: the passages are already ranked, so
-    what gets cut is the tail the cross-encoder liked least.
-    """
-    parts, used = [], 0
-    for n, c in enumerate(chunks, 1):
-        pp = f" (printed page {c['printed_page']})" if c.get("printed_page") else ""
-        head = (f"[S{n}] company={c['company']} | report={c['report_title']} ({c['fiscal_year']}) | "
-                f"PDF page {c['pdf_page']}{pp} | section={c['section'] or '-'} | type={c['kind']}\n")
-        body = c["text"]
-        if len(body) > max_chunk_chars:
-            body = body[:max_chunk_chars] + "\n…[truncated]"
-        block = head + body + "\n"
-        if used + len(block) > max_total_chars and parts:
-            break
-        parts.append(block)
-        used += len(block)
-    return "\n".join(parts)
-
-
-# ------------------------------------------------------------------------- answer
 def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TOP,
                     do_rerank: bool = True, allow_extractive: bool = True) -> dict:
     # G0 runs FIRST, because its outcome decides how to retrieve. An
@@ -156,6 +128,17 @@ def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TO
             "diagnostics": {"guard": guard, "provider": None, "scope": decision,
                             "targets": named, "max_rerank": float("-inf"), "n_cands": 0},
         }
+
+    # A0 ------------------------------------------------------------------
+    # A cross-company ranking is answered from the verified metric table, where
+    # the figures already passed V1-V5 and the ordering can be COMPUTED instead
+    # of generated. Retrieval cannot guarantee the same concept for every
+    # company at once: asked for the highest attrition it covered 3 of 5 and
+    # picked one report's actuarial assumption range over its attrition rate.
+    if wants_ranking(question) and len(named) != 1:
+        ranked = aggregate_answer(question)
+        if ranked is not None:
+            return ranked
 
     companies = COMPANIES if decision == CORPUS_WIDE else None
     chunks, diag = retriever.search(question, top_k=top_k, companies=companies,

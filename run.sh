@@ -37,6 +37,7 @@ providers() { python online/client.py; }
 guards() {
   python offline/eval/test_offline_guards.py
   python online/eval/test_guards.py
+  python online/eval/test_aggregate.py
   python ui/eval/test_ui_data.py
 }
 
