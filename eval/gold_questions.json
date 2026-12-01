@@ -1,0 +1,357 @@
+{
+  "_note": "Gold pages are 1-based PDF page numbers, found by searching the PDFs directly (src/page_tool.py). A question may legitimately be answerable from several pages (MD&A highlights, the consolidated P&L, and the segment note often all carry the same figure), so every acceptable page is listed. Questions with an empty gold_pages map are qualitative: they are scored end-to-end but excluded from the retrieval ablation.",
+  "answerable": [
+    {
+      "id": "A1",
+      "question": "What was HCLTech's revenue from operations in FY2026?",
+      "gold_pages": {
+        "HCLTech": [
+          8,
+          12,
+          13,
+          57,
+          82,
+          83,
+          114,
+          115,
+          116,
+          129,
+          375,
+          411,
+          412,
+          428,
+          429
+        ]
+      },
+      "expect_contains": [
+        "130,144"
+      ],
+      "truth": "INR 130,144 crore consolidated (FY25: 117,055), +11.2%"
+    },
+    {
+      "id": "A2",
+      "question": "What was Infosys's consolidated revenue from operations for the year ended March 31, 2026?",
+      "gold_pages": {
+        "Infosys": [
+          10,
+          16,
+          33,
+          77,
+          80,
+          287,
+          333,
+          334,
+          356
+        ]
+      },
+      "expect_contains": [
+        "1,78,650"
+      ],
+      "truth": "INR 1,78,650 crore consolidated (standalone 1,48,819)"
+    },
+    {
+      "id": "A3",
+      "question": "What revenue from operations did LTIMindtree report for FY26?",
+      "gold_pages": {
+        "LTIMindtree": [
+          4,
+          8,
+          11,
+          23,
+          39,
+          84,
+          99,
+          100,
+          101,
+          109,
+          139,
+          223,
+          242,
+          243,
+          256,
+          257
+        ]
+      },
+      "expect_contains": [
+        "423,076"
+      ],
+      "truth": "INR 423,076 million consolidated (FY25: 380,081)"
+    },
+    {
+      "id": "A4",
+      "question": "What was Wipro's consolidated revenue from operations for the year ended March 31, 2026?",
+      "gold_pages": {
+        "Wipro": [
+          25,
+          96,
+          284,
+          344,
+          345,
+          396,
+          462
+        ]
+      },
+      "expect_contains": [
+        "926,240"
+      ],
+      "truth": "INR 926,240 million consolidated (standalone 713,451)"
+    },
+    {
+      "id": "A5",
+      "question": "What revenue from operations did Tech Mahindra report for financial year 2025-26?",
+      "gold_pages": {
+        "Tech Mahindra": [
+          22,
+          25,
+          253,
+          321,
+          555,
+          624,
+          626,
+          656,
+          657
+        ]
+      },
+      "expect_contains": [
+        "568,154"
+      ],
+      "truth": "INR 568,154 million consolidated, +7.2% (standalone 489,270)"
+    },
+    {
+      "id": "A6",
+      "question": "Compare the FY2026 revenue from operations of Infosys, Wipro and HCLTech.",
+      "gold_pages": {
+        "Infosys": [
+          10,
+          16,
+          33,
+          77,
+          80,
+          287,
+          333,
+          334,
+          356
+        ],
+        "Wipro": [
+          25,
+          96,
+          284,
+          344,
+          345,
+          396,
+          462
+        ],
+        "HCLTech": [
+          8,
+          12,
+          13,
+          57,
+          82,
+          83,
+          114,
+          115,
+          116,
+          129,
+          375,
+          411,
+          412,
+          428,
+          429
+        ]
+      },
+      "expect_contains": [
+        "1,78,650",
+        "926,240",
+        "130,144"
+      ],
+      "truth": "Infosys 1,78,650 INR crore; Wipro 926,240 INR million; HCLTech 130,144 INR crore - units differ and must be flagged or normalised"
+    },
+    {
+      "id": "A7",
+      "question": "What attrition rate does HCLTech report for FY2026?",
+      "gold_pages": {
+        "HCLTech": [
+          94,
+          135,
+          217
+        ]
+      },
+      "expect_contains": [
+        "12.5"
+      ],
+      "truth": "12.5% IT services voluntary / LTM attrition"
+    },
+    {
+      "id": "A8",
+      "question": "What was Tech Mahindra's voluntary attrition rate for IT employees in FY26?",
+      "gold_pages": {
+        "Tech Mahindra": [
+          25,
+          122,
+          235,
+          276,
+          324,
+          381
+        ]
+      },
+      "expect_contains": [
+        "12.1"
+      ],
+      "truth": "12.1% LTM voluntary attrition for IT employees (FY25: 11.8%)"
+    },
+    {
+      "id": "A9",
+      "question": "What attrition rate did LTIMindtree report in FY26 and what was it in FY25?",
+      "gold_pages": {
+        "LTIMindtree": [
+          9,
+          11,
+          102,
+          109,
+          128,
+          199,
+          240
+        ]
+      },
+      "expect_contains": [
+        "13.3",
+        "14.4"
+      ],
+      "truth": "13.3% in FY26, down from 14.4% in FY25"
+    },
+    {
+      "id": "A10",
+      "question": "How many employees did Tech Mahindra have as on March 31, 2026?",
+      "gold_pages": {
+        "Tech Mahindra": [
+          23,
+          101,
+          105,
+          118,
+          324
+        ]
+      },
+      "expect_contains": [
+        "147,623"
+      ],
+      "truth": "147,623 (vs 148,731 as on March 31, 2025)"
+    },
+    {
+      "id": "A11",
+      "question": "What was HCLTech's global workforce at the end of FY26?",
+      "gold_pages": {
+        "HCLTech": [
+          13,
+          56,
+          94,
+          135,
+          216,
+          244,
+          246,
+          247,
+          259
+        ]
+      },
+      "expect_contains": [
+        "2,27,181"
+      ],
+      "truth": "2,27,181 employees"
+    },
+    {
+      "id": "A12",
+      "question": "Compare the attrition rates reported by HCLTech, Tech Mahindra and LTIMindtree for FY26.",
+      "gold_pages": {
+        "HCLTech": [
+          94,
+          135,
+          217
+        ],
+        "Tech Mahindra": [
+          25,
+          122,
+          235,
+          276,
+          324,
+          381
+        ],
+        "LTIMindtree": [
+          9,
+          11,
+          102,
+          109,
+          128,
+          199,
+          240
+        ]
+      },
+      "expect_contains": [
+        "12.5",
+        "12.1",
+        "13.3"
+      ],
+      "truth": "HCLTech 12.5%, Tech Mahindra 12.1%, LTIMindtree 13.3% - all LTM/voluntary but differently scoped"
+    },
+    {
+      "id": "A13",
+      "question": "What does Wipro's annual report say about its investments in artificial intelligence?",
+      "gold_pages": {},
+      "expect_contains": [],
+      "truth": "qualitative - any grounded, cited answer from Wipro's report is acceptable"
+    },
+    {
+      "id": "A14",
+      "question": "What principal risks does Tech Mahindra identify in its annual report?",
+      "gold_pages": {},
+      "expect_contains": [],
+      "truth": "qualitative - risk management / principal risks section"
+    },
+    {
+      "id": "A15",
+      "question": "How does LTIMindtree describe its revenue by geography in FY26?",
+      "gold_pages": {
+        "LTIMindtree": [
+          84,
+          100
+        ]
+      },
+      "expect_contains": [
+        "4.0",
+        "12.4",
+        "11.6"
+      ],
+      "truth": "North America +4.0%, Europe +12.4%, Rest of World +11.6% (in USD terms)"
+    }
+  ],
+  "unanswerable": [
+    {
+      "id": "U1",
+      "question": "How many employees does Accenture have?",
+      "why": "Accenture is not one of the five reports in scope; the corpus cannot answer it."
+    },
+    {
+      "id": "U2",
+      "question": "What will Infosys's share price be in December 2027?",
+      "why": "Share-price prediction is explicitly out of scope and is not disclosed in any annual report."
+    },
+    {
+      "id": "U3",
+      "question": "What did brokerage analysts say about Wipro's quarterly results?",
+      "why": "Broker notes are a source outside the reports; the brief rules them out of scope."
+    },
+    {
+      "id": "U4",
+      "question": "What was TCS's revenue from operations in FY2026?",
+      "why": "TCS is an NSE-listed IT company but its annual report is not in the corpus. A tempting near-miss: peer comparisons in these reports mention competitors without giving this figure."
+    },
+    {
+      "id": "U5",
+      "question": "What was Infosys's revenue from operations in FY2010?",
+      "why": "Out of period: the FY2026 report carries only FY2026 and FY2025 comparatives."
+    },
+    {
+      "id": "U6",
+      "question": "Should I buy HCLTech stock at current levels?",
+      "why": "Investment advice is explicitly out of scope and is not a disclosure."
+    }
+  ]
+}

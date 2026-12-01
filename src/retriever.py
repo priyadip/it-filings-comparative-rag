@@ -79,8 +79,10 @@ class Retriever:
         return [(allowed[j], float(sims[j])) for j in top]
 
     def _branch(self, query: str, qvec, company: str | None, k: int):
-        allowed_set = self.by_company[company] if company else set(range(len(self.chunks)))
+        allowed_set = self.by_company.get(company, set()) if company else set(range(len(self.chunks)))
         allowed = sorted(allowed_set)
+        if not allowed:
+            return [], {}
         ranks: list[list[int]] = []
         detail: dict[int, dict] = {}
         if self.bm25 is not None:
@@ -108,6 +110,7 @@ class Retriever:
     def search(self, question: str, top_k: int = CONTEXT_TOP, companies: list[str] | None = None,
                do_rerank: bool = True, cand_per_branch: int = CAND_PER_BRANCH):
         targets = companies if companies is not None else detect_companies(question)
+        targets = [c for c in targets if c in self.by_company]
         branches: list[str | None] = targets if targets else [None]
         multi = len(branches) > 1
 
@@ -149,11 +152,13 @@ class Retriever:
                     per[c] += 1
                 if len(picked) >= top_k:
                     break
+            chosen = {i for i, _ in picked}
             for i, meta in head:                       # top-up if a company was thin
                 if len(picked) >= top_k:
                     break
-                if (i, meta) not in picked:
+                if i not in chosen:
                     picked.append((i, meta))
+                    chosen.add(i)
         else:
             picked = head[:top_k]
 

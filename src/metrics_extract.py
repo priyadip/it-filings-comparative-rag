@@ -126,7 +126,10 @@ def normalise(value_printed: str, unit: str, canonical: str):
         return None, unit, "unparseable number"
     u = re.sub(r"[^a-z$%& ]", "", (unit or "").lower()).strip()
     u = re.sub(r"\s+", " ", u)
-    for key, (canon, mult) in UNIT_FACTORS.items():
+    # longest key first: "usd million" must win over the bare "million" (which
+    # maps to INR), otherwise a dollar figure is silently relabelled as rupees.
+    for key in sorted(UNIT_FACTORS, key=len, reverse=True):
+        canon, mult = UNIT_FACTORS[key]
         if key in u:
             if canon != canonical:
                 return v, canon, f"unit {canon} differs from chart unit {canonical}"
@@ -139,17 +142,23 @@ def number_in_chunk(value_printed: str, chunk_text: str) -> bool:
     v = parse_number(value_printed)
     if v is None:
         return False
-    stripped = re.sub(r"[,\s ]", "", chunk_text)
+    stripped = re.sub(r"[,\s\u00a0]", "", chunk_text)
     bare = re.sub(r"[,\s]", "", str(value_printed).replace("%", ""))
-    if bare and bare in stripped:
-        return True
-    # tolerate trailing-zero / decimal formatting differences
+    if not bare:
+        return False
+    # tolerate trailing-zero / decimal formatting differences (60 == 60.0)
     cands = {bare}
     if "." in bare:
         cands.add(bare.rstrip("0").rstrip("."))
     else:
         cands |= {bare + ".0", bare + ".00"}
-    return any(c and c in stripped for c in cands)
+    # A plain substring test is not enough: "24234" is a substring of "242346",
+    # so a truncated figure would validate. Require that the match is not
+    # flanked by further digits or a decimal point.
+    for c in sorted(cands, key=len, reverse=True):
+        if c and re.search(rf"(?<![\d.]){re.escape(c)}(?![\d])", stripped):
+            return True
+    return False
 
 
 def extract_one(company: str, metric: str, retriever: Retriever) -> dict:
