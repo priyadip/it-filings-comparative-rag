@@ -24,8 +24,16 @@ from config import DOCS_DIR, SOURCES  # noqa: E402
 
 GOLD = Path(__file__).parent / "gold_questions.json"
 
-# question id -> {company: defining figure as printed}
-ANCHORS: dict[str, dict[str, str]] = {
+# question id -> {company: defining figure, or several figures}
+#
+# A15 is the cautionary entry. It was first anchored to "4,763.8" - LTIMindtree's
+# total USD revenue - for a question about revenue BY GEOGRAPHY. That is simply
+# the wrong anchor: the geography disclosure lives in the MD&A chart (the
+# 73.4 / 14.9 / 11.7 split and the +4.0% / +12.4% / +11.6% growth rates, both on
+# PDF p.100) and in the segment note (absolute figures, PDF p.257, which the old
+# anchor never listed). The system cited p.100 and p.257 and was scored as half
+# wrong for it. The anchor is corrected here; the system's answer was right.
+ANCHORS: dict[str, dict[str, str | list[str]]] = {
     "A1":  {"HCLTech": "130,144"},
     "A2":  {"Infosys": "1,78,650"},
     "A3":  {"LTIMindtree": "423,076"},
@@ -38,7 +46,7 @@ ANCHORS: dict[str, dict[str, str]] = {
     "A10": {"Tech Mahindra": "147,623"},
     "A11": {"HCLTech": "2,27,181"},
     "A12": {"HCLTech": "12.5", "Tech Mahindra": "12.1", "LTIMindtree": "13.3"},
-    "A15": {"LTIMindtree": "4,763.8"},
+    "A15": {"LTIMindtree": ["73.4", "310,583"]},
 }
 
 
@@ -59,14 +67,19 @@ def main() -> None:
         if not anchors:
             continue
         new: dict[str, list[int]] = {}
-        for company, num in anchors.items():
+        for company, nums in anchors.items():
             if company not in cache:
                 cache[company] = flat_pages(company)
-            target = re.sub(r"[,\s]", "", num)
-            hits = [i + 1 for i, t in enumerate(cache[company]) if target in t]
-            if not hits:
-                print(f"!! {q['id']} {company}: {num} NOT FOUND in the PDF")
-            new[company] = hits
+            if isinstance(nums, str):
+                nums = [nums]
+            hits: set[int] = set()
+            for num in nums:
+                target = re.sub(r"[,\s]", "", num)
+                found = [i + 1 for i, t in enumerate(cache[company]) if target in t]
+                if not found:
+                    print(f"!! {q['id']} {company}: {num} NOT FOUND in the PDF")
+                hits.update(found)
+            new[company] = sorted(hits)
         old = q.get("gold_pages") or {}
         missing = {c: sorted(set(old.get(c, [])) - set(new.get(c, []))) for c in old}
         missing = {c: v for c, v in missing.items() if v}

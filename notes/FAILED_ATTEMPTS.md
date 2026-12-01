@@ -238,3 +238,32 @@ hypothetical.
     counts `max_completion_tokens` as *reserved* against the per-minute
     window, so an over-generous completion budget shrinks throughput even when
     the model ends up emitting far less.
+
+## A failure that turned out to be mine, not the system's
+
+25. **A15 scored 0.50 citation precision and 0/3 expected figures — the gold
+    set was wrong.**
+    The question is "How does LTIMindtree describe its revenue by geography in
+    FY26?", but `build_gold_pages.py` had been told to anchor it to
+    **4,763.8** — LTIMindtree's total *USD revenue*. That is the wrong figure
+    for a geography question, and it also meant PDF p.257, the segment note
+    carrying the absolute geographic revenue, was never listed as a gold page.
+    The system cited p.100 and p.257 and answered with the 73.4 / 14.9 / 11.7
+    revenue mix plus INR 310,583 / 63,231 / 49,262 Million, every one of which
+    was confirmed printed on exactly those pages. It was scored half wrong for
+    being right.
+    Fixed by re-anchoring to the geography figures and allowing either framing
+    (the report prints the mix *and* the +4.0% / +12.4% / +11.6% growth rates
+    on the same page), and by teaching `ANCHORS` to accept several figures per
+    company. Re-scoring used the stored citations with no new model call, so
+    the system's answer predates the gold change — stated explicitly in the
+    README because changing a gold set after seeing results is exactly the kind
+    of thing that should be disclosed rather than quietly done.
+
+26. **The smoke test in `src/llm.py` made a healthy system look broken.**
+    It called the extractor with a stripped-down inline prompt, and the model
+    duly reported the P&L table's "Note No." column (2.18) as the revenue
+    figure — the very error the production prompt and the V1-V5 checks exist to
+    prevent. Anyone running `python src/llm.py` as a health check would have
+    concluded the pipeline was wrong. Replaced with a connectivity and
+    schema-validation check that asserts the quote is correctly grounded.

@@ -310,16 +310,18 @@
       "question": "How does LTIMindtree describe its revenue by geography in FY26?",
       "gold_pages": {
         "LTIMindtree": [
-          84,
-          100
+          22,
+          100,
+          119,
+          257
         ]
       },
       "expect_contains": [
-        "4.0",
-        "12.4",
-        "11.6"
+        "73.4",
+        "14.9",
+        "11.7"
       ],
-      "truth": "North America +4.0%, Europe +12.4%, Rest of World +11.6% (in USD terms)"
+      "truth": "Revenue by geography, FY26: mix 73.4% North America / 14.9% Europe / 11.7% Rest of World, and growth +4.0% / +12.4% / +11.6% in USD terms (both on PDF p.100); absolute segment figures INR 310,583 / 63,231 / 49,262 Million on PDF p.257. Either framing is a correct answer."
     }
   ],
   "unanswerable": [

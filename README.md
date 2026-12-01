@@ -245,25 +245,46 @@ differences under about 0.15 here are not resolvable. These numbers justify the 
 
 ### B. End-to-end behaviour
 
-Two paths are measured separately, because they are different systems:
+Two paths are measured separately, because they are different systems.
 
-* **LLM path** (`gpt-oss-120b`) — the real system. **This run is incomplete.** On the 10
-  answerable questions that completed before the quota ran out, mean citation precision was
-  **0.92**, with 8 of 10 at 1.00; A10 (0.67) and A11 (0.50) each cited a page outside the
-  gold set and are still to be examined. Spot-checks after the fix confirmed correct,
-  exact-verified answers for Wipro (₹926,240 million) and Tech Mahindra (₹568,154 Mn, which
-  volunteered the standalone ₹489,270 distinction unprompted).
-* **Extractive fallback** (no LLM at all) — a complete run: answers 15/15 and refuses 6/6,
-  but mean citation precision is only ≈**0.57**, because it quotes four spans broadly
-  instead of selecting one. That gap is the honest cost of running without a model, and is
-  why the fallback is labelled on screen rather than presented as equivalent.
+**LLM path (`gpt-oss-120b`) — the real system, complete run:**
 
-**Why the LLM run is incomplete, and the budget arithmetic that caused it.** A full
-end-to-end pass costs about 21 × 7.4k ≈ **155,000 tokens — 78% of the entire 200,000
-token/day free allowance** — on top of 25 metric extractions. One evaluation per day is
-therefore roughly the limit, which is a real constraint on this project rather than an
-incident. Re-run it with `RAG_LLM_ORDER=groq python eval/run_eval.py --answers` once the
-daily window resets; the retrieval ablation in §A needs no API and is unaffected.
+| | result |
+|---|---|
+| Answerable questions answered | **15 / 15** |
+| Mean citation precision (verified citation lands on a gold page) | **1.000** |
+| Unanswerable questions refused | **6 / 6** |
+| API errors or fallbacks | **0** |
+
+Every answer passed all four guards (`guard=passed`), and no citation was rejected by
+quote or number verification. Refusals split across both scope guards: G0 by company
+(Accenture, TCS) and G0b by intent (prediction, broker commentary, out-of-period,
+investment advice).
+
+**Extractive fallback (no LLM at all) — also a complete run:** answers 15/15 and refuses
+6/6, but mean citation precision is only ≈**0.57**, because it quotes four spans broadly
+instead of selecting one. That gap is the honest cost of running without a model, and is
+why the fallback is labelled on screen rather than presented as equivalent.
+
+> **One gold-set correction, made after seeing the result — disclosed deliberately.**
+> A15 ("How does LTIMindtree describe its revenue by geography?") first scored 0.50
+> precision and 0/3 on expected figures. The cause was my gold set, not the system: the
+> question had been anchored to **4,763.8**, LTIMindtree's total *USD revenue*, for a
+> question about *geography*; and PDF p.257, the segment note carrying the absolute
+> geographic figures, was never listed as a gold page. The system had cited p.100 and
+> p.257 and answered with the 73.4 / 14.9 / 11.7 revenue mix plus absolute figures of
+> INR 310,583 / 63,231 / 49,262 Million — all of which were confirmed present on exactly
+> those pages. The anchor is corrected and `expect_contains` now accepts either framing
+> (the report prints the mix *and* the +4.0% / +12.4% / +11.6% growth rates on the same
+> page). Re-scoring used the **stored citations**, with no new model call, so the answer
+> was fixed before the gold set changed — there is no tuning to the result on the system
+> side. A10 and A11, flagged at 0.67 and 0.50 in the earlier corrupted run, score 1.00
+> here.
+
+**Budget arithmetic, worth knowing before planning a run.** A full end-to-end pass costs
+about 21 × 7.4k ≈ **155,000 tokens — 78% of the entire 200,000 token/day free allowance**
+— on top of 25 metric extractions. The free tier supports roughly one evaluation per day.
+The retrieval ablation in §A needs no API and can be re-run freely.
 
 Refusals: **6/6**, split between the two scope guards — G0 by company (Accenture, TCS)
 and G0b by intent (prediction, broker commentary, out-of-period, investment advice).

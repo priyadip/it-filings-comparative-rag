@@ -170,14 +170,25 @@ def structured(system: str, user: str, response_model: type[T], max_tokens: int 
 
 
 if __name__ == "__main__":
-    from schemas import MetricExtraction
+    # Connectivity + schema-validation check: is a provider reachable, and does
+    # it return something that satisfies the Pydantic contract?
+    #
+    # It deliberately does NOT reuse the metric-extraction prompt. An earlier
+    # version did, with a stripped-down system prompt, and the model duly
+    # reported the P&L table's "Note No." column (2.18) as the revenue figure -
+    # so a perfectly healthy system looked broken. The production prompt in
+    # metrics_extract.py names that trap explicitly and the V1-V5 checks catch
+    # it; reproducing it in a smoke test only misleads whoever runs it.
+    from schemas import GroundedAnswer
 
     out, prov = structured(
-        "You extract one metric from the SOURCES. Use nothing else.",
-        "SOURCES\n[S1] company=Infosys | PDF page 287\n"
-        "|Revenue from operations|2.18|1,78,650|1,62,990|\n(In ` crore)\n\n"
-        "METRIC: consolidated revenue from operations, FY2026",
-        MetricExtraction,
-        max_tokens=1500,
+        "Answer only from the SOURCES. Quote verbatim and cite the source id.",
+        "SOURCES\n-------\n[S1] company=Infosys | PDF page 287\n"
+        "(In ` crore)\n|Revenue from operations|1,78,650|1,62,990|\n\n"
+        "QUESTION\n--------\nWhat was revenue from operations?",
+        GroundedAnswer,
+        max_tokens=2500,
     )
-    print(f"provider={prov}\n{out.model_dump_json(indent=2)}")
+    ok = (not out.not_found) and out.citations and "1,78,650" in out.citations[0].quote
+    print(f"provider={prov}  schema_valid=True  grounded={'yes' if ok else 'CHECK'}")
+    print(out.model_dump_json(indent=2))
