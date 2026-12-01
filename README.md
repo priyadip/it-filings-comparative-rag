@@ -123,7 +123,8 @@ is repaired rather than silently degrading into a refusal.
 | **pymupdf4llm 2.2** for extraction | `pypdf`, `pdftotext -layout`, `PyMuPDF sort=True`, Docling | Only the layout engine kept table rows attached to their labels. `pypdf`/`pdftotext` reproduced prose fine but dissolved the financial tables; `sort=True` interleaved two-column pages into nonsense. Docling scores better on public table benchmarks but runs layout models per page — unaffordable against 2,351 pages. Measured cost: **0.46 s/page**. |
 | **Two text views per page** | markdown only | The markdown view *reorders* blocks. A per-page `md_coverage` ratio guards against real loss; pages under 0.80 are also indexed from raw text, so nothing is unreachable. |
 | **BM25 + dense hybrid** | either alone | Annual-report questions mix rare exact tokens (`2,27,181`, `EBIT`) with paraphrase (`how many people work there`). BM25 nails the first, dense the second. Scores from the two are not comparable, so they are fused by **rank** (RRF), not by score. See the ablation in `eval/RESULTS.md`. |
-| **Local `bge-m3`** dense | `gemini-embedding-001`, `Qwen3-Embedding-0.6B` | The Gemini chat endpoints returned HTTP 503 repeatedly on this key, so an API on the query path would make retrieval fail with the quota. `bge-m3` runs on the GPU, is reproducible, and has no rate limit. Qwen3-Embedding-0.6B is also downloaded and benchmarked head-to-head by `eval/run_eval.py`. |
+| **A local dense model**, not an embedding API | `gemini-embedding-001` | The Gemini endpoints returned HTTP 503, and later 429, repeatedly on this key. An API on the query path makes *retrieval itself* fail whenever the quota does — which happened twice during this build. A local model runs on the GPU, is reproducible, and has no rate limit. |
+| `bge-m3` **vs** `Qwen3-Embedding-0.6B` | both built, both measured | **The measurement contradicted my initial choice, and the README is corrected rather than the result buried.** `bge-m3` was chosen because it was already cached locally. On the gold set, Qwen3-Embedding-0.6B *dense-only* reaches **MRR 0.923 / r@1 0.85**, beating the best `bge-m3` configuration (**0.885 / 0.77**), and it encodes faster (149 s vs 198 s for 12,421 chunks). Both indexes ship; `RAG_EMBED_MODEL` picks one. Caveat in §6: n=13. |
 | **`bge-reranker-v2-m3`** cross-encoder | fused score only | It both reorders the shortlist and provides an *absolute* relevance number, which is what makes a principled refusal possible instead of a similarity threshold that drifts per query. |
 | **Per-company branches with a quota** | one global ranking | Without it, a three-way comparison returns passages from whichever report happens to word things best, and one company silently disappears from the answer. Each branch also gets its *own* focused query, and is reranked against that query — judged against the full three-company question, every Wipro passage scored negative while HCLTech's scored +3.76. |
 | **Shortlist = union of each retriever's top-K** | fused top-N only | RRF is a good *ranker* but a poor *recall* mechanism. Wipro's consolidated P&L is dense-rank 1 … 11 but BM25-rank 2,526, so RRF buried it below 24 other chunks and the cross-encoder never saw it — though it scores that page best of all. |
@@ -210,13 +211,70 @@ rather than rank them silently.
 
 ## 6. Results
 
-See **[`eval/RESULTS.md`](eval/RESULTS.md)** (regenerate with `python eval/run_eval.py`).
+Full tables and the answer transcript are in **[`eval/RESULTS.md`](eval/RESULTS.md)**
+(regenerate with `python eval/run_eval.py`).
 
-* **A. Retrieval ablation** — recall@k and MRR of the gold page for bm25-only,
-  dense-only, hybrid RRF, and hybrid+rerank, across both embedding models.
-* **B. End-to-end** — for 15 answerable questions: answered, citation precision
-  (does a verified citation land on a gold page), and whether the expected figure
-  appears. For 6 unanswerable questions: refused or not.
+### A. Retrieval ablation — gold page in top-k (n = 13 questions)
+
+| config | r@1 | r@3 | r@5 | MRR | s/query |
+|---|---|---|---|---|---|
+| bm25-only | 0.38 | 0.77 | 0.92 | 0.599 | 0.02 |
+| dense-only `bge-m3` | 0.77 | 0.85 | 0.92 | 0.825 | 1.03 |
+| hybrid RRF `bge-m3` | 0.69 | 0.85 | 0.85 | 0.790 | 0.08 |
+| hybrid + rerank `bge-m3` | 0.77 | **1.00** | **1.00** | 0.885 | 1.37 |
+| **dense-only `qwen3-0.6b`** | **0.85** | **1.00** | **1.00** | **0.923** | 0.62 |
+| hybrid RRF `qwen3-0.6b` | 0.85 | 0.85 | 0.92 | 0.878 | 0.09 |
+| hybrid + rerank `qwen3-0.6b` | 0.69 | **1.00** | **1.00** | 0.846 | 0.95 |
+
+Three findings, including two that went against expectation:
+
+1. **BM25 alone is the weakest option** (MRR 0.599). "Revenue from operations" appears
+   on 15 pages of one report, so lexical matching cannot tell the consolidated P&L from
+   an energy-intensity ratio that happens to divide by it.
+2. **RRF fusion scores *worse* than dense alone** (0.790 vs 0.825 for `bge-m3`). This is
+   the Wipro case generalised: fusing a strong dense ranking with a noisy lexical one
+   drags good pages down. Hybrid earns its place only **with** the cross-encoder, which
+   lifts r@3 from 0.85 to 1.00 — so what the pipeline really needs is BM25 for *recall
+   into the shortlist* and the cross-encoder for *ranking*, not RRF for ranking.
+3. **The cheaper embedding model wins**, and contradicts the default this repo shipped
+   with. See the decision table in §3.
+
+Caveat, stated plainly: **n = 13**. A single question is worth 0.077 recall, so
+differences under about 0.15 here are not resolvable. These numbers justify the pipeline
+*shape*; they are too small to crown an embedding model.
+
+### B. End-to-end behaviour
+
+Two paths are measured separately, because they are different systems:
+
+* **LLM path** (`gpt-oss-120b`) — the real system. **This run is incomplete.** On the 10
+  answerable questions that completed before the quota ran out, mean citation precision was
+  **0.92**, with 8 of 10 at 1.00; A10 (0.67) and A11 (0.50) each cited a page outside the
+  gold set and are still to be examined. Spot-checks after the fix confirmed correct,
+  exact-verified answers for Wipro (₹926,240 million) and Tech Mahindra (₹568,154 Mn, which
+  volunteered the standalone ₹489,270 distinction unprompted).
+* **Extractive fallback** (no LLM at all) — a complete run: answers 15/15 and refuses 6/6,
+  but mean citation precision is only ≈**0.57**, because it quotes four spans broadly
+  instead of selecting one. That gap is the honest cost of running without a model, and is
+  why the fallback is labelled on screen rather than presented as equivalent.
+
+**Why the LLM run is incomplete, and the budget arithmetic that caused it.** A full
+end-to-end pass costs about 21 × 7.4k ≈ **155,000 tokens — 78% of the entire 200,000
+token/day free allowance** — on top of 25 metric extractions. One evaluation per day is
+therefore roughly the limit, which is a real constraint on this project rather than an
+incident. Re-run it with `RAG_LLM_ORDER=groq python eval/run_eval.py --answers` once the
+daily window resets; the retrieval ablation in §A needs no API and is unaffected.
+
+Refusals: **6/6**, split between the two scope guards — G0 by company (Accenture, TCS)
+and G0b by intent (prediction, broker commentary, out-of-period, investment advice).
+
+> **Measurement integrity.** An earlier run of this section was discarded, not reported.
+> Four questions had come back `answered=False` and were scored as honest abstentions;
+> they were HTTP 429s from a retry backoff too short for a 60-second token window.
+> Re-tested against a reachable provider, two of them answered correctly with
+> exact-verified quotes. `run_eval.py` now records an API failure as `errored`, excludes
+> it from the scores, and names it in a warning above the table — an infrastructure
+> failure is not model behaviour and must not be published as one.
 
 The gold pages are not hand-listed; `eval/build_gold_pages.py` searches the PDFs for
 each defining figure and records **every** page that carries it, because a figure like

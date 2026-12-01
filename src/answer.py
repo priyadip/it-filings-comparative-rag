@@ -152,6 +152,54 @@ def build_context(chunks: list[dict], max_total_chars: int = CONTEXT_CHAR_BUDGET
     return "\n".join(parts)
 
 
+# ---------------------------------------------------------------- G0b: intent
+# The brief puts three things explicitly out of scope: share-price prediction,
+# anything sourced from news/broker notes/websites beyond the report, and
+# investment advice. Those are properties of the QUESTION, not of retrieval, so
+# they are refused by intent rather than by score. This matters doubly for the
+# extractive fallback, which has no judgement of its own: measured without this
+# guard, it happily quoted passages in answer to "What will Infosys's share
+# price be in December 2027?" and "Should I buy HCLTech stock?" - 4 of 6
+# unanswerable questions were answered.
+INTENT_RULES: list[tuple[str, str]] = [
+    (r"\b(should\s+(i|we|one)|worth\s+(buying|investing)|good\s+(buy|investment)|"
+     r"recommend(ation)?\b|buy\s+or\s+sell|invest\s+in\b|price\s+target)",
+     "This asks for investment advice, which an annual report does not contain and "
+     "which is out of scope."),
+    (r"\b(will\s+be|will\s+the|going\s+to\s+be|predict|forecast|projected\s+price|"
+     r"future\s+price|share\s+price\s+(in|be|for))",
+     "This asks for a prediction. Annual reports disclose what has happened, not what "
+     "will happen, and share-price prediction is out of scope."),
+    (r"\b(analyst|analysts|brokerage|broker\s+note|broker\s+report|press|news|"
+     r"media\s+report|rumou?r|social\s+media|twitter|reddit)",
+     "This asks for commentary from outside the reports (news, broker or analyst "
+     "material), which is out of scope."),
+]
+
+# Only FY2026 and its FY2025 comparatives are in scope, but several reports print
+# four- or five-year histories, so the window is deliberately generous: refuse
+# only years that no table in these reports could cover.
+YEAR_MIN, YEAR_MAX = 2021, 2026
+YEAR_RE = re.compile(r"\b(?:fy\s*-?\s*)?((?:19|20)\d{2})\b", re.I)
+FY_SHORT_RE = re.compile(r"\bfy\s*-?\s*(\d{2})\b", re.I)
+
+
+def out_of_scope_intent(question: str) -> str:
+    """G0b - a reason string if the question asks for something out of scope."""
+    q = question.lower()
+    for pattern, reason in INTENT_RULES:
+        if re.search(pattern, q):
+            return reason
+    years = {int(y) for y in YEAR_RE.findall(question)}
+    years |= {2000 + int(y) for y in FY_SHORT_RE.findall(question)}
+    bad = sorted(y for y in years if y < YEAR_MIN or y > YEAR_MAX)
+    if bad and not (years - set(bad)):
+        return (f"This asks about {', '.join(str(y) for y in bad)}. The reports in scope cover "
+                f"FY2026 (year ended 31 March 2026) and its FY2025 comparatives, with some "
+                f"multi-year tables back to about FY{YEAR_MIN % 100}.")
+    return ""
+
+
 ACRONYMS = {"tcs", "ibm", "dxc", "sap", "ltts", "kpit", "hcl", "bpm"}
 
 
@@ -199,6 +247,13 @@ def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TO
         ],
         "diagnostics": {**diag, "guard": None, "provider": None},
     }
+
+    # G0b -----------------------------------------------------------------
+    why_intent = out_of_scope_intent(question)
+    if why_intent:
+        out["diagnostics"]["guard"] = "G0b-out-of-scope-intent"
+        out["answer"] = "Not found in the reports. " + why_intent
+        return out
 
     # G0 ------------------------------------------------------------------
     foreign = out_of_scope_companies(question)

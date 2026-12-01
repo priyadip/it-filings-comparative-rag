@@ -196,3 +196,45 @@ hypothetical.
     **2.2 s instead of ~150 s**, with no loss of accuracy — the passages are
     already ranked, so what gets trimmed is the tail the cross-encoder liked
     least.
+
+## Refusals, again — the fallback undid them
+
+22. **The no-LLM extractive fallback answered 4 of 6 unanswerable questions.**
+    Adding the fallback (entry 21's fix) quietly destroyed the refusal
+    behaviour that is the point of this use case. Measured: it quoted
+    passages in answer to "What will Infosys's share price be in December
+    2027?", "Should I buy HCLTech stock at current levels?", "What did
+    brokerage analysts say…?" and "What was Infosys's revenue in FY2010?".
+    Extraction has no judgement — it returns whatever overlaps the query.
+    A score threshold cannot fix it: those four score +0.82, +0.27, -0.09 and
+    -0.47, while legitimate questions A14 and A15 score +0.24 and +0.46.
+    Fixed with guard **G0b**, which refuses by *intent* using the three
+    categories the brief itself puts out of scope (share-price prediction,
+    news/broker material, investment advice) plus an out-of-period rule with a
+    deliberately generous FY2021-FY2026 window, since several reports print
+    multi-year tables. Validated both directions: 4/4 caught, **0/15 false
+    refusals**. All six unanswerable questions now refuse.
+
+## Rate limits, again — and a probe that lied
+
+23. **A small probe said the daily quota had reset. It had not.**
+    A 500-token health check returned HTTP 200, so the LLM evaluation was
+    relaunched — and every one of the 21 questions fell through to the
+    extractive fallback. The real message, visible only with a realistically
+    sized request, was
+    `on tokens per day (TPD): Limit 200000, Used 198941, Requested 7366.
+    Please try again in 45m24.624s`.
+    There were about 1,059 tokens of headroom: enough for the probe, nowhere
+    near enough for a 7.4k-token question. The lesson is that a health check
+    must use a payload the size of the real workload, or it tests nothing.
+    Nothing in the code was wrong here — `_is_daily_exhausted` correctly
+    detected the per-day cap and failed over immediately, and the fallback
+    carried the run — but the conclusion drawn from the probe was.
+
+24. **Budget arithmetic worth knowing before planning a run.**
+    One full end-to-end evaluation is ~21 x 7.4k = **155,000 tokens, 78% of
+    the 200,000/day free allowance**, before the 25 metric extractions. The
+    free tier supports roughly one evaluation per day. Groq's limiter also
+    counts `max_completion_tokens` as *reserved* against the per-minute
+    window, so an over-generous completion budget shrinks throughput even when
+    the model ends up emitting far less.
