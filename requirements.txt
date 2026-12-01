@@ -1,0 +1,13 @@
+# Core (tested on Python 3.11, conda env `mlnb`)
+pymupdf==2.2
+pymupdf4llm==2.2
+pymupdf_layout==2.2        # licensed layout/table engine used by pymupdf4llm 2.2
+sentence-transformers>=6.1
+transformers>=5.18
+torch>=2.14
+numpy>=2.4
+pandas>=3.0
+plotly>=7.1
+streamlit>=1.40
+groq>=1.7
+requests

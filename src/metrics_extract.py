@@ -1,0 +1,243 @@
+"""Stage 6 (R1) - extract comparable metrics, each carrying its report page.
+
+Every value goes through three checks before it is allowed into the chart:
+
+  V1  quote verification   - the model's quote must exist in the cited chunk.
+  V2  NUMBER verification  - the extracted number must literally appear in the
+                             cited chunk (comma/space-insensitive). This is the
+                             check that stops a plausible-but-invented figure
+                             from reaching a bar in the chart.
+  V3  unit normalisation   - companies report in INR crore (HCLTech, Infosys,
+                             Tech Mahindra) or INR million (Wipro, LTIMindtree).
+                             Values are converted to one canonical unit and the
+                             as-printed value + unit are kept alongside, so the
+                             chart can state the mismatch rather than hide it.
+
+Rows that fail any check are still written to data/metrics.csv with
+verified=False and the reason, so the failure is visible, not silently dropped.
+"""
+from __future__ import annotations
+import csv
+import json
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from config import COMPANIES, METRICS_CSV, METRICS_RAW  # noqa: E402
+import llm  # noqa: E402
+from answer import build_context, verify_quote  # noqa: E402
+from retriever import Retriever  # noqa: E402
+
+# --------------------------------------------------------------------------
+METRICS: dict[str, dict] = {
+    "revenue_inr": {
+        "label": "Revenue from operations",
+        "canonical_unit": "INR crore",
+        "query": "total revenue from operations for the financial year consolidated statement of profit and loss",
+        "hint": "Consolidated revenue from operations for FY2026 (year ended March 31, 2026). "
+                "Prefer the consolidated Statement of Profit and Loss or the financial highlights table.",
+    },
+    "revenue_usd": {
+        "label": "Revenue",
+        "canonical_unit": "USD mn",
+        "query": "revenue in USD million for the year dollar revenue growth",
+        "hint": "Full-year FY2026 revenue expressed in US dollars (USD million or USD billion).",
+    },
+    "op_margin_pct": {
+        "label": "Operating / EBIT margin",
+        "canonical_unit": "%",
+        "query": "operating margin EBIT margin percentage for the year",
+        "hint": "FY2026 operating margin or EBIT margin as a percentage. State which one it is in `basis`.",
+    },
+    "headcount": {
+        "label": "Total headcount",
+        "canonical_unit": "employees",
+        "query": "total number of employees headcount as at March 31 2026",
+        "hint": "Total employees/headcount at the end of FY2026 (as at March 31, 2026).",
+    },
+    "attrition_pct": {
+        "label": "Attrition rate",
+        "canonical_unit": "%",
+        "query": "attrition rate percentage voluntary attrition last twelve months IT services",
+        "hint": "FY2026 attrition rate as a percentage. Note in `basis` whether it is voluntary, "
+                "LTM, IT services only, or group-wide.",
+    },
+}
+
+SYSTEM = """You extract ONE metric for ONE company from excerpts of that company's annual report.
+
+Rules:
+- Use only the SOURCES. If the metric is not printed there, set "found": false.
+- Report the number EXACTLY as printed (keep the digit grouping, e.g. "1,23,456" or "423,076").
+- Never convert, never compute, never estimate. If only a different unit is printed, report that unit.
+- Prefer consolidated group figures over standalone, and the current fiscal year over prior years.
+
+Reply with ONLY this JSON:
+{
+  "found": true,
+  "value_as_printed": "423,076",
+  "unit": "INR million",
+  "fiscal_year": "FY2026",
+  "basis": "consolidated / voluntary LTM / IT services - whatever qualifies the number",
+  "source_id": "S3",
+  "quote": "verbatim sentence or table row from that source containing the number"
+}
+If not present: {"found": false, "reason": "..."}"""
+
+UNIT_FACTORS = {          # -> (canonical unit, multiplier)
+    "inr crore": ("INR crore", 1.0),
+    "inr crores": ("INR crore", 1.0),
+    "rs crore": ("INR crore", 1.0),
+    "crore": ("INR crore", 1.0),
+    "inr million": ("INR crore", 0.1),
+    "inr mn": ("INR crore", 0.1),
+    "rs million": ("INR crore", 0.1),
+    "million": ("INR crore", 0.1),
+    "inr billion": ("INR crore", 100.0),
+    "inr lakh": ("INR crore", 0.01),
+    "usd million": ("USD mn", 1.0),
+    "usd mn": ("USD mn", 1.0),
+    "us$ million": ("USD mn", 1.0),
+    "usd billion": ("USD mn", 1000.0),
+    "usd bn": ("USD mn", 1000.0),
+    "%": ("%", 1.0),
+    "percent": ("%", 1.0),
+    "percentage": ("%", 1.0),
+    "employees": ("employees", 1.0),
+    "people": ("employees", 1.0),
+    "count": ("employees", 1.0),
+    "number": ("employees", 1.0),
+}
+
+
+def parse_number(s: str) -> float | None:
+    """Parse '4,763.8' / '2,23,765' / '13.1%' -> float."""
+    t = str(s).strip().replace("%", "").replace("₹", "").replace("$", "")
+    t = re.sub(r"[,\s]", "", t)
+    m = re.match(r"^-?\d+(?:\.\d+)?$", t)
+    return float(t) if m else None
+
+
+def normalise(value_printed: str, unit: str, canonical: str):
+    """-> (value_float, canonical_unit, note). Returns (None, ...) if unparseable."""
+    v = parse_number(value_printed)
+    if v is None:
+        return None, unit, "unparseable number"
+    u = re.sub(r"[^a-z$%& ]", "", (unit or "").lower()).strip()
+    u = re.sub(r"\s+", " ", u)
+    for key, (canon, mult) in UNIT_FACTORS.items():
+        if key in u:
+            if canon != canonical:
+                return v, canon, f"unit {canon} differs from chart unit {canonical}"
+            return v * mult, canon, ("converted x%g" % mult) if mult != 1.0 else ""
+    return v, unit or "?", f"unrecognised unit {unit!r}"
+
+
+def number_in_chunk(value_printed: str, chunk_text: str) -> bool:
+    """V2 - the digits must actually occur on the cited page."""
+    v = parse_number(value_printed)
+    if v is None:
+        return False
+    stripped = re.sub(r"[,\s ]", "", chunk_text)
+    bare = re.sub(r"[,\s]", "", str(value_printed).replace("%", ""))
+    if bare and bare in stripped:
+        return True
+    # tolerate trailing-zero / decimal formatting differences
+    cands = {bare}
+    if "." in bare:
+        cands.add(bare.rstrip("0").rstrip("."))
+    else:
+        cands |= {bare + ".0", bare + ".00"}
+    return any(c and c in stripped for c in cands)
+
+
+def extract_one(company: str, metric: str, retriever: Retriever) -> dict:
+    spec = METRICS[metric]
+    chunks, diag = retriever.search(
+        f"{company} {spec['query']}", top_k=8, companies=[company], do_rerank=True
+    )
+    row = {
+        "company": company, "metric": metric, "metric_label": spec["label"],
+        "canonical_unit": spec["canonical_unit"], "found": False, "verified": False,
+        "value": None, "value_as_printed": None, "unit": None, "fiscal_year": None,
+        "basis": None, "pdf_page": None, "printed_page": None, "report_title": None,
+        "quote": "", "note": "", "reason": "",
+    }
+    if not chunks:
+        row["reason"] = "no candidate pages"
+        return row
+
+    user = (f"SOURCES\n-------\n{build_context(chunks)}\n\n"
+            f"COMPANY: {company}\nMETRIC: {spec['label']}\nDEFINITION: {spec['hint']}")
+    try:
+        raw, provider = llm.chat(SYSTEM, user, max_tokens=1800, temperature=0.0)
+        d = llm.extract_json(raw)
+    except Exception as e:  # noqa: BLE001
+        row["reason"] = f"LLM/parse failure: {type(e).__name__}: {e}"
+        return row
+    row["provider"] = provider
+
+    if not d.get("found"):
+        row["reason"] = str(d.get("reason", "model reported not present"))[:200]
+        return row
+
+    by_id = {f"S{i}": c for i, c in enumerate(chunks, 1)}
+    chunk = by_id.get(str(d.get("source_id", "")).strip().upper())
+    if chunk is None:
+        row.update(found=True, reason=f"unknown source id {d.get('source_id')!r}")
+        return row
+
+    quote = str(d.get("quote", ""))
+    ok_q, why_q = verify_quote(quote, chunk["text"])
+    ok_n = number_in_chunk(str(d.get("value_as_printed", "")), chunk["text"])
+    val, canon, note = normalise(str(d.get("value_as_printed", "")),
+                                 str(d.get("unit", "")), spec["canonical_unit"])
+
+    row.update(
+        found=True,
+        value=val,
+        value_as_printed=d.get("value_as_printed"),
+        unit=d.get("unit"),
+        fiscal_year=d.get("fiscal_year"),
+        basis=d.get("basis"),
+        pdf_page=chunk["pdf_page"],
+        printed_page=chunk.get("printed_page"),
+        report_title=chunk["report_title"],
+        quote=quote,
+        canonical_unit=canon,
+        note="; ".join(x for x in [note] if x),
+        verified=bool(ok_q and ok_n and val is not None),
+        reason="" if (ok_q and ok_n and val is not None) else
+               f"quote={why_q}; number_on_page={ok_n}; parsed={val is not None}",
+    )
+    return row
+
+
+def main() -> None:
+    only = sys.argv[1:] or list(METRICS)
+    r = Retriever()
+    rows = []
+    for metric in only:
+        for company in COMPANIES:
+            row = extract_one(company, metric, r)
+            flag = "OK " if row["verified"] else ("?? " if row["found"] else "-- ")
+            print(f"{flag}{company:14s} {metric:16s} {row['value_as_printed']!s:>14s} "
+                  f"{str(row['unit'])!s:14s} p.{row['pdf_page']}  {row['reason'][:60]}", flush=True)
+            rows.append(row)
+
+    METRICS_RAW.write_text(json.dumps(rows, indent=2, ensure_ascii=False))
+    cols = ["company", "metric", "metric_label", "value", "canonical_unit", "value_as_printed",
+            "unit", "fiscal_year", "basis", "report_title", "pdf_page", "printed_page",
+            "verified", "found", "note", "reason", "quote"]
+    with open(METRICS_CSV, "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")
+        w.writeheader()
+        for row in rows:
+            w.writerow(row)
+    n_ok = sum(r_["verified"] for r_ in rows)
+    print(f"\n[metrics] {n_ok}/{len(rows)} verified -> {METRICS_CSV}")
+
+
+if __name__ == "__main__":
+    main()
