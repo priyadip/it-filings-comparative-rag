@@ -108,8 +108,14 @@ def eval_answers(gold: dict) -> dict:
         expects = q.get("expect_contains") or []
         hay = norm_num(res["answer"] + " " + json.dumps(res.get("per_company", [])))
         got = [e for e in expects if norm_num(e) in hay]
+        guard = res["diagnostics"]["guard"]
         ans_rows.append({
             "id": q["id"], "question": q["question"], "answered": not res["not_found"],
+            # An LLM/transport failure is NOT a refusal. Scoring it as one
+            # silently corrupted an earlier run: rate-limited questions were
+            # recorded as honest abstentions, indistinguishable from the real
+            # thing. Errors are excluded from the scores and reported separately.
+            "errored": guard == "LLM-error",
             "guard": res["diagnostics"]["guard"], "provider": res["diagnostics"]["provider"],
             "n_citations": len(res["citations"]),
             "n_rejected": len(res.get("rejected_citations") or []),
@@ -118,18 +124,23 @@ def eval_answers(gold: dict) -> dict:
             "answer": res["answer"][:400], "caveats": res.get("caveats", []),
             "citations": [c["citation"] for c in res["citations"]],
         })
-        print(f"  [{q['id']}] answered={not res['not_found']} cites={len(res['citations'])} "
-              f"prec={ans_rows[-1]['citation_precision']} expect={ans_rows[-1]['expect_hit']}", flush=True)
+        tag = "ERROR  " if ans_rows[-1]["errored"] else ("yes    " if not res["not_found"] else "refused")
+        print(f"  [{q['id']:4s}] {tag} cites={len(res['citations'])} "
+              f"prec={ans_rows[-1]['citation_precision']} expect={ans_rows[-1]['expect_hit']} "
+              f"guard={guard}", flush=True)
 
     for q in gold["unanswerable"]:
         res = answer_question(q["question"], r)
+        guard = res["diagnostics"]["guard"]
         ref_rows.append({
             "id": q["id"], "question": q["question"], "refused": res["not_found"],
+            "errored": guard == "LLM-error",
             "guard": res["diagnostics"]["guard"], "provider": res["diagnostics"]["provider"],
             "max_rerank": round(res["diagnostics"].get("max_rerank", 0.0), 2),
             "answer": res["answer"][:300], "why": q.get("why", ""),
         })
-        print(f"  [{q['id']}] refused={res['not_found']} guard={res['diagnostics']['guard']}", flush=True)
+        tag = "ERROR" if ref_rows[-1]["errored"] else ("refused" if res["not_found"] else "ANSWERED")
+        print(f"  [{q['id']:4s}] {tag} guard={guard}", flush=True)
 
     return {"answerable": ans_rows, "unanswerable": ref_rows}
 
@@ -149,13 +160,20 @@ def write_results(retr_rows, ans) -> None:
         L.append("")
     if ans:
         a, u = ans["answerable"], ans["unanswerable"]
-        n_ans = sum(x["answered"] for x in a)
-        prec = sum(x["citation_precision"] for x in a) / len(a) if a else 0
-        n_ref = sum(x["refused"] for x in u)
-        L += ["## B. End-to-end behaviour", "",
-              f"- Answerable questions answered: **{n_ans}/{len(a)}**",
+        err = [x for x in a + u if x.get("errored")]
+        a_ok = [x for x in a if not x.get("errored")]
+        u_ok = [x for x in u if not x.get("errored")]
+        n_ans = sum(x["answered"] for x in a_ok)
+        prec = sum(x["citation_precision"] for x in a_ok) / len(a_ok) if a_ok else 0
+        n_ref = sum(x["refused"] for x in u_ok)
+        warn = ([f"> **{len(err)} question(s) failed with an API error, not a refusal** "
+                 f"({', '.join(x['id'] for x in err)}), and are excluded from the scores "
+                 "below. An API failure is not model behaviour and must not be reported "
+                 "as one.", ""] if err else [])
+        L += ["## B. End-to-end behaviour", ""] + warn + [
+              f"- Answerable questions answered: **{n_ans}/{len(a_ok)}**",
               f"- Mean citation precision (verified citation lands on a gold page): **{prec:.2f}**",
-              f"- Unanswerable questions correctly refused: **{n_ref}/{len(u)}**", "",
+              f"- Unanswerable questions correctly refused: **{n_ref}/{len(u_ok)}**", "",
               "### Answerable", "",
               "| id | question | answered | citations | rejected | cite precision | expected figures | guard |",
               "|---|---|---|---|---|---|---|---|"]

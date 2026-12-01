@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config import (ABSTAIN_RERANK_SCORE, COMPANIES, CONTEXT_CHAR_BUDGET,  # noqa: E402
                     CONTEXT_CHUNK_CHARS, CONTEXT_TOP, OUT_OF_SCOPE_COMPANIES)
 import llm  # noqa: E402
+from extractive import extractive_answer  # noqa: E402
 from retriever import Retriever, citation_of, detect_companies  # noqa: E402
 from schemas import GroundedAnswer  # noqa: E402
 
@@ -151,6 +152,14 @@ def build_context(chunks: list[dict], max_total_chars: int = CONTEXT_CHAR_BUDGET
     return "\n".join(parts)
 
 
+ACRONYMS = {"tcs", "ibm", "dxc", "sap", "ltts", "kpit", "hcl", "bpm"}
+
+
+def display_name(alias: str) -> str:
+    """'tcs' -> 'TCS', 'tata consultancy' -> 'Tata Consultancy'."""
+    return " ".join(w.upper() if w in ACRONYMS else w.capitalize() for w in alias.split())
+
+
 def out_of_scope_companies(question: str) -> list[str]:
     """G0 - names in the question that belong to companies we do not hold."""
     q = " " + re.sub(r"[^a-z0-9&' ]+", " ", question.lower()) + " "
@@ -163,11 +172,12 @@ def out_of_scope_companies(question: str) -> list[str]:
 
 # ------------------------------------------------------------------------- answer
 def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TOP,
-                    do_rerank: bool = True) -> dict:
+                    do_rerank: bool = True, allow_extractive: bool = True) -> dict:
     chunks, diag = retriever.search(question, top_k=top_k, do_rerank=do_rerank)
     out: dict = {
         "question": question,
         "not_found": True,
+        "extractive": False,
         "answer": NOT_FOUND_MSG,
         "citations": [],
         "per_company": [],
@@ -197,7 +207,7 @@ def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TO
         out["diagnostics"]["guard"] = "G0-out-of-scope-company"
         out["answer"] = (
             "Not found in the reports. This question is about "
-            + ", ".join(sorted({f.title() for f in foreign}))
+            + ", ".join(sorted({display_name(f) for f in foreign}))
             + ", whose annual report is not part of this corpus. The reports in scope are: "
             + ", ".join(COMPANIES) + "."
         )
@@ -205,7 +215,7 @@ def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TO
     if foreign:
         out["caveats"] = [
             "The question also mentions "
-            + ", ".join(sorted({f.title() for f in foreign}))
+            + ", ".join(sorted({display_name(f) for f in foreign}))
             + ", which is not in the corpus; only the in-scope companies are answered."
         ]
 
@@ -222,6 +232,31 @@ def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TO
     try:
         parsed, provider = llm.structured(SYSTEM, user, GroundedAnswer, max_tokens=3500)
     except Exception as e:  # noqa: BLE001
+        # No provider reachable (both daily token quotas were exhausted during
+        # this build). Rather than lose R2 entirely, fall back to quoting the
+        # reports verbatim - allowed explicitly by the brief - and label it.
+        if allow_extractive:
+            ex = extractive_answer(question, chunks)
+            if ex["spans"]:
+                out.update({
+                    "not_found": False,
+                    "extractive": True,
+                    "answer": ex["answer"],
+                    "citations": [
+                        {
+                            "source_id": sp["source_id"], "company": sp["company"],
+                            "report_title": sp["report_title"], "pdf_page": sp["pdf_page"],
+                            "printed_page": sp["printed_page"],
+                            "citation": citation_of(chunks[int(sp["source_id"][1:]) - 1]),
+                            "quote": sp["quote"], "supports": "verbatim extract",
+                            "match": "verbatim",
+                        }
+                        for sp in ex["spans"]
+                    ],
+                })
+                out["diagnostics"]["guard"] = "extractive-fallback"
+                out["diagnostics"]["llm_error"] = f"{type(e).__name__}: {str(e)[:160]}"
+                return out
         out["diagnostics"]["guard"] = "LLM-error"
         out["answer"] = f"Could not produce a grounded answer ({type(e).__name__}: {str(e)[:200]})."
         return out

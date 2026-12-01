@@ -21,6 +21,7 @@ Providers, in order:
 """
 from __future__ import annotations
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -33,6 +34,35 @@ from config import GEMINI_MODEL, GROQ_MODEL, LLM_ORDER  # noqa: E402
 
 T = TypeVar("T", bound=BaseModel)
 _clients: dict[str, object] = {}
+
+GEMINI_MIN_OUTPUT_TOKENS = 16000   # thinking + JSON must both fit
+RETRY_BASE = 20.0          # seconds; the Groq token window is per MINUTE
+MAX_RETRY_WAIT = 90.0      # cap, so a run cannot hang on one question
+
+_RETRY_AFTER_RE = re.compile(
+    r"(?:try again in|retry[- ]after[\"':= ]+)\s*"
+    r"(?:(\d+)\s*m)?\s*(?:([\d.]+)\s*s)?", re.I)
+
+
+def _retry_after_seconds(text: str) -> float | None:
+    """Seconds the server asked us to wait, from its message or header."""
+    m = _RETRY_AFTER_RE.search(text)
+    if not m or not (m.group(1) or m.group(2)):
+        return None
+    mins = float(m.group(1) or 0)
+    secs = float(m.group(2) or 0)
+    return mins * 60 + secs
+
+
+def _is_transient(text: str) -> bool:
+    return any(s in text for s in ("429", "500", "502", "503", "UNAVAILABLE",
+                                   "overloaded", "rate_limit", "Rate limit"))
+
+
+def _is_daily_exhausted(text: str) -> bool:
+    """A per-DAY quota cannot be waited out inside a run; fail over instead."""
+    t = text.lower()
+    return "per day" in t or "tpd" in t or "requests per day" in t
 
 
 class LLMError(RuntimeError):
@@ -81,7 +111,7 @@ def _gemini_client():
 
 def structured(system: str, user: str, response_model: type[T], max_tokens: int = 3000,
                temperature: float = 0.0, max_retries: int = 2,
-               attempts_per_provider: int = 2) -> tuple[T, str]:
+               attempts_per_provider: int = 3) -> tuple[T, str]:
     """Return (validated model instance, provider name).
 
     Instructor handles schema validation and re-prompting inside a provider;
@@ -103,23 +133,37 @@ def structured(system: str, user: str, response_model: type[T], max_tokens: int 
                         reasoning_effort="low",
                     )
                 else:
+                    # gemini-3-flash is a thinking model: its reasoning is billed
+                    # against maxOutputTokens, so a budget sized for the JSON
+                    # alone truncates mid-object and Instructor raises
+                    # IncompleteOutputException. Give it generous headroom.
                     out = _gemini_client().chat.completions.create(
                         model=GEMINI_MODEL,
                         messages=messages,
                         response_model=response_model,
                         max_retries=max_retries,
-                        max_tokens=max_tokens,
+                        max_tokens=max(max_tokens, GEMINI_MIN_OUTPUT_TOKENS),
                         temperature=temperature,
                     )
                 return out, name
             except Exception as e:  # noqa: BLE001
-                msg = f"{name}: {type(e).__name__}: {str(e)[:160]}"
-                errors.append(msg)
-                transient = any(
-                    s in str(e) for s in ("503", "429", "500", "502", "UNAVAILABLE", "overloaded")
-                )
-                if transient and attempt + 1 < attempts_per_provider:
-                    time.sleep(1.5 * (attempt + 1))
+                text = str(e)
+                errors.append(f"{name}: {type(e).__name__}: {text[:160]}")
+
+                # A rate-limited call must WAIT, not fail. An earlier version
+                # slept 1.5-3s and gave up, but the Groq token window takes 60s
+                # to reset and the server asks for up to `retry-after: 185`.
+                # The resulting LLMError was scored by the evaluation as a
+                # refusal, indistinguishable from an honest abstention - which
+                # silently corrupted a whole eval run.
+                if _is_daily_exhausted(text):
+                    break                      # no amount of waiting helps today
+                wait = _retry_after_seconds(text)
+                if wait is not None and attempt + 1 < attempts_per_provider:
+                    time.sleep(min(wait + 1.0, MAX_RETRY_WAIT))
+                    continue
+                if _is_transient(text) and attempt + 1 < attempts_per_provider:
+                    time.sleep(min(RETRY_BASE * (2 ** attempt), MAX_RETRY_WAIT))
                     continue
                 break
     raise LLMError("all providers failed -> " + " | ".join(errors))

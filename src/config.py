@@ -142,7 +142,11 @@ RERANKER = "BAAI/bge-reranker-v2-m3"
 # Generation: Groq is primary (fast, reliable); Gemini is the automatic fallback.
 GROQ_MODEL = "openai/gpt-oss-120b"
 GEMINI_MODEL = "gemini-3-flash-preview"
-LLM_ORDER = ["groq", "gemini"]
+# Groq first by default (fast, reliable), Gemini as fallback. Override with
+# RAG_LLM_ORDER=gemini,groq - needed when Groq's 200,000 tokens-per-DAY cap
+# is exhausted, since no amount of waiting clears that inside a session.
+LLM_ORDER = [p.strip() for p in
+             os.environ.get("RAG_LLM_ORDER", "groq,gemini").split(",") if p.strip()]
 
 # --------------------------------------------------------------------------
 # Retrieval / abstention knobs
