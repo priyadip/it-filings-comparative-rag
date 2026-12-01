@@ -57,8 +57,12 @@ def test_scope_guards() -> None:
     # Scope is inverted, so a company the system was never told about is
     # refused simply because it is not in the register. These names appear in
     # no list anywhere in the project.
+    # Fictional on purpose. Because scope is an allowlist derived from the
+    # register, a real peer behaves identically - there is no list to be on, so
+    # naming one here would prove nothing extra and would plant a company name
+    # in the project.
     for fake in ("Acme Technologies", "Globex Consulting", "Initech",
-                 "Cognizant", "Capgemini", "Tata Consultancy Services"):
+                 "Umbrella Systems", "Soylent Consulting Services"):
         check(f"an unknown company ({fake}) is out of scope",
               scope_decision(f"How many employees does {fake} have?")[0] == OUT_OF_SCOPE)
 
