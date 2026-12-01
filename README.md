@@ -1,6 +1,9 @@
 # Indian IT companies — annual reports, compared and cited
 
-**HCLTech AI Engineer Hackathon · IIT Gandhinagar · Use Case 2**
+*Practice project — Use Case 2: compare and analyse the annual reports of NSE-listed
+Indian IT companies.*
+
+**Author:** Priyadip Sau
 
 A retrieval system over the FY2026 annual reports of **five** NSE-listed Indian IT
 companies (the brief asks for three or more). It does two things, and refuses to do a
@@ -223,23 +226,15 @@ notes/FAILED_ATTEMPTS.md
 
 ---
 
-## 9. Team contributions
+## 9. Author
 
-> **To be completed by the team before the 4 pm code freeze** — three sentences per
-> member, naming the part each person built, since each member is questioned
-> individually on their own component.
-
-* **[Member 1 — Priyadip Sau]** Built *(e.g. extraction and chunking: the
-  two-view page model, the table-preserving chunker and the coverage guard)*.
-  …
-  …
-* **[Member 2 — name]** Built *(e.g. retrieval: the from-scratch BM25, RRF fusion,
-  per-company branches and the reranker integration)*.
-* **[Member 3 — name]** Built *(e.g. grounding: the three guards, quote verification,
-  the metric verifier and the Streamlit traceability views)*.
+Built end to end by **Priyadip Sau**: PDF extraction and the two-view page model, the
+table-preserving chunker, the from-scratch BM25 and the hybrid retriever, the three
+grounding guards with quote and number verification, the metric extractor behind the
+charts, the evaluation harness and the Streamlit UI.
 
 ## 10. AI-assistant disclosure
 
-An AI coding assistant was used, as the rules allow and encourage. How it was used and
-how its output was **verified** is written up in `REPORT.md` §6, and every dead end it
-and we hit is in [`notes/FAILED_ATTEMPTS.md`](notes/FAILED_ATTEMPTS.md).
+An AI coding assistant (Claude) was used while building this. What it was used for and
+how its output was **verified** is written up in `REPORT.md`; every dead end hit along
+the way is recorded in [`notes/FAILED_ATTEMPTS.md`](notes/FAILED_ATTEMPTS.md).

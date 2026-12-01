@@ -1,139 +1,139 @@
-"""LLM access with automatic provider failover.
+"""Structured LLM access: Instructor + Pydantic, with provider failover.
 
-Groq `openai/gpt-oss-120b` is primary: 131k context, fast, and it was the only
-chat model reliably available on the free tier during the build. Gemini
-`gemini-3-flash-preview` is the fallback (the newer gemini-3.5/3.8 flash
-endpoints returned HTTP 503 "high demand" on this key, so they are not used).
+Why Instructor rather than "ask for JSON and parse it":
+  * the response is validated against a Pydantic model before we ever see it,
+    and on failure Instructor re-prompts the model with the validation error,
+    so a malformed or self-contradictory answer gets repaired instead of
+    silently degrading into a refusal;
+  * the grounding rules that can be expressed as invariants live in
+    src/schemas.py as validators (an answer must cite a source; a `not_found`
+    answer may not also carry prose), so they are enforced on every call
+    rather than re-checked ad hoc at each call site.
 
-Note on gpt-oss: it is a reasoning model and spends tokens on hidden reasoning,
-so `max_completion_tokens` must be generous or `content` comes back empty.
+Providers, in order:
+  1. Groq  `openai/gpt-oss-120b`  - 131k context, fast, reliable on this key.
+     It is a reasoning model, so the token budget must be generous or the
+     content comes back empty.
+  2. Gemini `gemini-3-flash-preview` - fallback. Two traps, both hit during
+     the build: the google-genai SDK defaults to API version v1 where this
+     model is a 404, so v1beta is pinned explicitly; and the newer flash
+     models (3.8, 3.5, flash-latest) answer HTTP 503 on this key.
 """
 from __future__ import annotations
-import json
 import os
-import re
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
+from typing import TypeVar
+
+from pydantic import BaseModel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config import GEMINI_MODEL, GROQ_MODEL, LLM_ORDER  # noqa: E402
 
-GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
+T = TypeVar("T", bound=BaseModel)
+_clients: dict[str, object] = {}
 
 
 class LLMError(RuntimeError):
     pass
 
 
-# Groq sits behind Cloudflare, which rejects the default "Python-urllib/x.y"
-# User-Agent with HTTP 403 error code 1010. A generic client UA is required.
-UA = "annual-report-rag/1.0"
+def _groq_client():
+    if "groq" not in _clients:
+        import groq
+        import instructor
+        key = os.environ.get("GROQ_API_KEY")
+        if not key:
+            raise LLMError("GROQ_API_KEY not set")
+        # Mode.JSON, not Mode.TOOLS. With tool-calling, Groq validates the
+        # arguments against the schema server-side and returns HTTP 400
+        # ("missing properties: 'source_id', 'quote'") when the model
+        # improvises field names - which it did, emitting {"source": ...,
+        # "detail": ...}. That rejection happens before Instructor sees the
+        # output, so its repair loop never runs. In JSON mode the validation
+        # is Pydantic's, client-side, so a malformed answer is re-prompted
+        # with the actual validation error and fixed.
+        _clients["groq"] = instructor.from_groq(
+            groq.Groq(api_key=key), mode=instructor.Mode.JSON
+        )
+    return _clients["groq"]
 
 
-def _post(url: str, payload: dict, headers: dict, timeout: int = 120) -> dict:
-    req = urllib.request.Request(
-        url,
-        json.dumps(payload).encode(),
-        {**headers, "Content-Type": "application/json", "User-Agent": UA},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode())
+def _gemini_client():
+    if "gemini" not in _clients:
+        import instructor
+        from google import genai
+        from google.genai import types
+        key = os.environ.get("GOOGLE_API_KEY")
+        if not key:
+            raise LLMError("GOOGLE_API_KEY not set")
+        client = genai.Client(
+            api_key=key,
+            # gemini-3-flash-preview only exists on v1beta; the SDK defaults to v1
+            http_options=types.HttpOptions(api_version="v1beta"),
+        )
+        _clients["gemini"] = instructor.from_genai(
+            client, mode=instructor.Mode.GENAI_STRUCTURED_OUTPUTS
+        )
+    return _clients["gemini"]
 
 
-def _groq(system: str, user: str, max_tokens: int, temperature: float) -> str:
-    key = os.environ.get("GROQ_API_KEY")
-    if not key:
-        raise LLMError("GROQ_API_KEY not set")
-    d = _post(
-        GROQ_URL,
-        {
-            "model": GROQ_MODEL,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "max_completion_tokens": max_tokens,
-            "temperature": temperature,
-            "reasoning_effort": "low",
-        },
-        {"Authorization": f"Bearer {key}"},
-    )
-    return (d["choices"][0]["message"].get("content") or "").strip()
+def structured(system: str, user: str, response_model: type[T], max_tokens: int = 3000,
+               temperature: float = 0.0, max_retries: int = 2,
+               attempts_per_provider: int = 2) -> tuple[T, str]:
+    """Return (validated model instance, provider name).
 
-
-def _gemini(system: str, user: str, max_tokens: int, temperature: float) -> str:
-    key = os.environ.get("GOOGLE_API_KEY")
-    if not key:
-        raise LLMError("GOOGLE_API_KEY not set")
-    d = _post(
-        GEMINI_URL.format(m=GEMINI_MODEL),
-        {
-            "systemInstruction": {"parts": [{"text": system}]},
-            "contents": [{"role": "user", "parts": [{"text": user}]}],
-            "generationConfig": {"maxOutputTokens": max_tokens, "temperature": temperature},
-        },
-        {"x-goog-api-key": key},
-    )
-    parts = (d.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
-    return "".join(p.get("text", "") for p in parts).strip()
-
-
-PROVIDERS = {"groq": _groq, "gemini": _gemini}
-
-
-def chat(system: str, user: str, max_tokens: int = 2500, temperature: float = 0.0,
-         attempts: int = 2) -> tuple[str, str]:
-    """Return (text, provider_used). Tries each provider, retrying transient errors."""
-    errors = []
+    Instructor handles schema validation and re-prompting inside a provider;
+    this loop handles the provider being down.
+    """
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    errors: list[str] = []
     for name in LLM_ORDER:
-        fn = PROVIDERS[name]
-        for a in range(attempts):
+        for attempt in range(attempts_per_provider):
             try:
-                txt = fn(system, user, max_tokens, temperature)
-                if txt:
-                    return txt, name
-                errors.append(f"{name}: empty response")
-            except urllib.error.HTTPError as e:
-                body = e.read().decode()[:200] if hasattr(e, "read") else ""
-                errors.append(f"{name}: HTTP {e.code} {body}")
-                if e.code in (429, 500, 502, 503) and a + 1 < attempts:
-                    time.sleep(1.5 * (a + 1))
-                    continue
-                break
+                if name == "groq":
+                    out = _groq_client().chat.completions.create(
+                        model=GROQ_MODEL,
+                        messages=messages,
+                        response_model=response_model,
+                        max_retries=max_retries,
+                        max_completion_tokens=max_tokens,
+                        temperature=temperature,
+                        reasoning_effort="low",
+                    )
+                else:
+                    out = _gemini_client().chat.completions.create(
+                        model=GEMINI_MODEL,
+                        messages=messages,
+                        response_model=response_model,
+                        max_retries=max_retries,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                    )
+                return out, name
             except Exception as e:  # noqa: BLE001
-                errors.append(f"{name}: {type(e).__name__} {e}")
-                if a + 1 < attempts:
-                    time.sleep(1.0)
+                msg = f"{name}: {type(e).__name__}: {str(e)[:160]}"
+                errors.append(msg)
+                transient = any(
+                    s in str(e) for s in ("503", "429", "500", "502", "UNAVAILABLE", "overloaded")
+                )
+                if transient and attempt + 1 < attempts_per_provider:
+                    time.sleep(1.5 * (attempt + 1))
                     continue
                 break
     raise LLMError("all providers failed -> " + " | ".join(errors))
 
 
-def extract_json(text: str) -> dict:
-    """Robust JSON extraction: handles code fences and leading prose."""
-    t = text.strip()
-    t = re.sub(r"^```(?:json)?\s*|\s*```$", "", t, flags=re.S)
-    try:
-        return json.loads(t)
-    except Exception:  # noqa: BLE001
-        pass
-    depth, start = 0, None
-    for i, ch in enumerate(t):
-        if ch == "{":
-            if depth == 0:
-                start = i
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0 and start is not None:
-                try:
-                    return json.loads(t[start: i + 1])
-                except Exception:  # noqa: BLE001
-                    start = None
-    raise ValueError(f"no JSON object found in: {text[:300]}")
-
-
 if __name__ == "__main__":
-    txt, prov = chat("You are terse.", "Reply with exactly: READY", max_tokens=800)
-    print(f"{prov}: {txt!r}")
+    from schemas import MetricExtraction
+
+    out, prov = structured(
+        "You extract one metric from the SOURCES. Use nothing else.",
+        "SOURCES\n[S1] company=Infosys | PDF page 287\n"
+        "|Revenue from operations|2.18|1,78,650|1,62,990|\n(In ` crore)\n\n"
+        "METRIC: consolidated revenue from operations, FY2026",
+        MetricExtraction,
+        max_tokens=1500,
+    )
+    print(f"provider={prov}\n{out.model_dump_json(indent=2)}")

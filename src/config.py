@@ -107,6 +107,19 @@ COMPANY_ALIASES = {
 }
 
 # --------------------------------------------------------------------------
+# Companies that are NOT in the corpus but are likely to be asked about.
+# A question about one of these is refused by name (guard G0) rather than left
+# to a relevance threshold: calibration showed "What was TCS's revenue in
+# FY2026?" scores HIGHER on the reranker than most answerable questions,
+# because the wording matches our revenue pages almost exactly.
+OUT_OF_SCOPE_COMPANIES = [
+    "tcs", "tata consultancy", "accenture", "cognizant", "capgemini", "ibm",
+    "mphasis", "coforge", "persistent systems", "hexaware", "birlasoft",
+    "zensar", "happiest minds", "oracle", "sap", "deloitte", "genpact",
+    "dxc", "atos", "ltts", "cyient", "kpit",
+    "sonata software", "tata elxsi", "newgen", "zoho", "microsoft", "google",
+]
+
 # Models  (all retrieval runs locally; only final generation uses an API)
 # --------------------------------------------------------------------------
 EMBED_MODELS = {
@@ -134,6 +147,16 @@ CHUNK_OVERLAP = 200
 TABLE_MAX_CHARS = 3500      # tables above this are row-split with header repeated
 CAND_PER_BRANCH = 60        # BM25 and dense candidates per sub-query
 RRF_K = 60                  # reciprocal-rank-fusion constant
-RERANK_TOP = 40             # how many fused candidates go to the cross-encoder
-CONTEXT_TOP = 8             # how many chunks are shown to the LLM
+RERANK_TOP = 200            # global cap on pairs sent to the cross-encoder
+RERANK_PER_BRANCH = 45      # candidates each company contributes to that pool.
+                            # A global top-N by fused score starves a company
+                            # whose best page one retriever ranks badly: Wipro's
+                            # consolidated P&L is dense-rank 1 but BM25-rank
+                            # 2,526, so RRF buried it and the cross-encoder -
+                            # the accurate judge - never got to see it.
+CONTEXT_TOP = 12            # how many chunks are shown to the LLM. 8 was too few
+                            # for three-way comparisons: with a per-company
+                            # quota, 8 gives each company under 3 slots, and
+                            # Wipro's consolidated P&L lands 4th in its branch,
+                            # so the comparison lost a company. 12 fixes it.
 ABSTAIN_RERANK_SCORE = -2.0  # max cross-encoder logit below this => "not found"

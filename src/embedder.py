@@ -55,10 +55,19 @@ def get_reranker():
 
 def rerank(query: str, texts: list[str], batch_size: int = 16) -> np.ndarray:
     """Raw cross-encoder logits (higher = more relevant). Not squashed, because
-    the absolute value is used as the abstention signal."""
+    the absolute value is the abstention signal.
+
+    NOTE: `activation_fn=None` does NOT mean "no activation" - it means "use the
+    model's configured default", which for bge-reranker-v2-m3 is a sigmoid. That
+    squashes everything into (0, 1): measured on one pair, a relevant passage
+    scored 0.3196 and an irrelevant one 0.0000, so ranking still worked but any
+    threshold expressed in logits could never fire. `Identity` gives the real
+    logits, where the same pairs score -0.76 and -10.85 - a usable margin.
+    """
     if not texts:
         return np.zeros(0, dtype=np.float32)
+    import torch
     ce = get_reranker()
     scores = ce.predict([(query, t) for t in texts], batch_size=batch_size,
-                        show_progress_bar=False, activation_fn=None)
+                        show_progress_bar=False, activation_fn=torch.nn.Identity())
     return np.asarray(scores, dtype=np.float32).ravel()

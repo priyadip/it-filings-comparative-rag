@@ -1,10 +1,19 @@
 """Stage 5 - grounded answering with verified citations and honest refusal.
 
-Three independent guards stand between the retriever and the user:
+Four independent guards stand between the retriever and the user:
+
+  G0  Out-of-scope company.  If the question asks about a company whose report
+      is not in the corpus (TCS, Accenture, ...), refuse by name. This guard
+      exists because calibration proved a relevance threshold CANNOT catch it:
+      "What was TCS's revenue in FY2026?" scores +4.08 on the reranker, higher
+      than 8 of the 15 answerable gold questions, since its wording matches
+      our revenue pages almost exactly.
 
   G1  Pre-LLM abstention.  If the best cross-encoder score for the question is
       below ABSTAIN_RERANK_SCORE, nothing in the corpus is plausibly relevant
-      and we refuse before spending a token.
+      and we refuse before spending a token. Deliberately permissive: the
+      answerable/unanswerable score distributions overlap, so this guard only
+      catches the clear cases and G2/G3 do the real work.
 
   G2  Quote verification.  The model must return, for every claim, a verbatim
       quote plus the source id it came from. Each quote is checked against the
@@ -22,9 +31,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from config import ABSTAIN_RERANK_SCORE, CONTEXT_TOP  # noqa: E402
+from config import (ABSTAIN_RERANK_SCORE, COMPANIES, CONTEXT_TOP,  # noqa: E402
+                    OUT_OF_SCOPE_COMPANIES)
 import llm  # noqa: E402
-from retriever import Retriever, citation_of  # noqa: E402
+from retriever import Retriever, citation_of, detect_companies  # noqa: E402
+from schemas import GroundedAnswer  # noqa: E402
 
 NOT_FOUND_MSG = (
     "Not found in the reports. The retrieved pages of the annual reports in scope do not "
@@ -35,30 +46,30 @@ SYSTEM = """You answer questions about Indian IT companies using ONLY the number
 
 Hard rules:
 1. Use nothing but the SOURCES. No outside knowledge, no memory of these companies, no estimates.
-2. Every factual claim must be supported by a verbatim quote copied character-for-character from a SOURCE.
-3. If the SOURCES do not contain the answer, you MUST set "not_found": true. Partial evidence is not an answer.
-   Do not substitute a related number for the one asked about.
-4. Never compute a figure that is not printed in the SOURCES, except a difference or ratio between
-   figures you quote; if you do that, mark it "derived" and quote both inputs.
-5. If figures are not like-for-like (different currency, unit, fiscal period, or standalone vs
-   consolidated), say so explicitly in "caveats" instead of comparing them silently.
-
-Reply with ONLY a JSON object:
-{
-  "not_found": false,
-  "answer": "concise answer in prose; attach [S1]-style markers to each claim",
-  "citations": [{"source_id": "S1", "quote": "exact text copied from S1", "supports": "what this proves"}],
-  "per_company": [{"company": "Infosys", "value": "as printed, with unit", "source_id": "S1"}],
-  "caveats": ["comparability or coverage warnings; empty list if none"]
-}
-For "not_found": true, set "answer" to "" and "citations" to [].
-"per_company" is only for questions comparing companies; otherwise use [].
-Output raw JSON, no code fences, no commentary."""
+2. Every factual claim must be supported by a verbatim quote copied character-for-character
+   from a SOURCE. Copy the digits exactly; a quote whose numbers differ from the source is
+   rejected automatically.
+3. If the SOURCES do not contain the answer, set not_found = true. Partial evidence is not an
+   answer, and a related number is not the number asked for.
+4. Never compute a figure that is not printed in the SOURCES, except a difference or ratio
+   between figures you quote; if you do that, say it is derived and quote both inputs.
+5. If figures are not like-for-like, say so in `caveats` instead of comparing them silently.
+   The companies do NOT all use the same unit: HCLTech and Infosys print INR crore, while
+   LTIMindtree, Tech Mahindra and Wipro print INR million (1 crore = 10 million). Attrition is
+   also scoped differently per company (voluntary vs LTM, IT services only vs group-wide).
+6. Reading tables: a "Note"/"Note No." column holds cross-references (2.18, 26, 44), not
+   values. Financial statements show the current and prior year side by side - use the year
+   ended March 31, 2026 unless asked otherwise. Units live in the caption above the table.
+7. Attach [S1]-style markers to each claim in `answer`.
+8. Use `per_company` only for questions that compare companies."""
 
 
 # --------------------------------------------------------------------------- utils
 def _norm(s: str) -> str:
-    s = re.sub(r"[*_`|]+", " ", s.lower())
+    # markdown artefacts the layout engine emits (**bold**, ~~strike~~, | cells,
+    # <br> inside table cells) must not decide whether a quote verifies
+    s = re.sub(r"<br\s*/?>", " ", s.lower())
+    s = re.sub(r"[*_`|~#]+", " ", s)
     s = re.sub(r"[‐-―−]", "-", s)
     s = s.replace("’", "'").replace("“", '"').replace("”", '"')
     return re.sub(r"\s+", " ", s).strip()
@@ -68,11 +79,30 @@ def _tokens(s: str) -> list[str]:
     return re.findall(r"[a-z0-9.%]+", _norm(s))
 
 
+NUM_TOKEN_RE = re.compile(r"\d[\d,]*\.?\d*")
+
+
+def _numbers(s: str) -> set[str]:
+    """Numeric tokens, digit-grouping removed: {'1,78,650', '2.18'} -> {'178650','2.18'}."""
+    return {re.sub(r"[,\s]", "", m) for m in NUM_TOKEN_RE.findall(s)}
+
+
 def verify_quote(quote: str, chunk_text: str) -> tuple[bool, str]:
-    """Exact (normalised) containment, else high token overlap."""
+    """Exact (normalised) containment, else high token overlap.
+
+    The token-overlap fallback alone is not safe for financial text: a long
+    quote in which only the figure has been swapped can still score above the
+    threshold (20 tokens, one wrong -> 0.95). So EVERY number in the quote must
+    also be present in the chunk, whatever the overlap says.
+    """
     q, t = _norm(quote), _norm(chunk_text)
     if len(q) < 8:
         return False, "quote too short"
+
+    missing = _numbers(quote) - _numbers(chunk_text)
+    if missing:
+        return False, f"number(s) not on page: {sorted(missing)[:3]}"
+
     if q in t:
         return True, "exact"
     qt = _tokens(quote)
@@ -95,6 +125,16 @@ def build_context(chunks: list[dict]) -> str:
             f"{c['text']}\n"
         )
     return "\n".join(parts)
+
+
+def out_of_scope_companies(question: str) -> list[str]:
+    """G0 - names in the question that belong to companies we do not hold."""
+    q = " " + re.sub(r"[^a-z0-9&' ]+", " ", question.lower()) + " "
+    hits = []
+    for name in OUT_OF_SCOPE_COMPANIES:
+        if re.search(rf"(?<![a-z]){re.escape(name)}(?![a-z])", q):
+            hits.append(name)
+    return hits
 
 
 # ------------------------------------------------------------------------- answer
@@ -126,6 +166,25 @@ def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TO
         "diagnostics": {**diag, "guard": None, "provider": None},
     }
 
+    # G0 ------------------------------------------------------------------
+    foreign = out_of_scope_companies(question)
+    in_scope = detect_companies(question)
+    if foreign and not in_scope:
+        out["diagnostics"]["guard"] = "G0-out-of-scope-company"
+        out["answer"] = (
+            "Not found in the reports. This question is about "
+            + ", ".join(sorted({f.title() for f in foreign}))
+            + ", whose annual report is not part of this corpus. The reports in scope are: "
+            + ", ".join(COMPANIES) + "."
+        )
+        return out
+    if foreign:
+        out["caveats"] = [
+            "The question also mentions "
+            + ", ".join(sorted({f.title() for f in foreign}))
+            + ", which is not in the corpus; only the in-scope companies are answered."
+        ]
+
     # G1 ------------------------------------------------------------------
     if not chunks or diag["max_rerank"] < ABSTAIN_RERANK_SCORE:
         out["diagnostics"]["guard"] = "G1-low-relevance"
@@ -137,27 +196,26 @@ def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TO
 
     user = f"SOURCES\n-------\n{build_context(chunks)}\n\nQUESTION\n--------\n{question}"
     try:
-        raw, provider = llm.chat(SYSTEM, user, max_tokens=3000, temperature=0.0)
-        parsed = llm.extract_json(raw)
+        parsed, provider = llm.structured(SYSTEM, user, GroundedAnswer, max_tokens=3500)
     except Exception as e:  # noqa: BLE001
         out["diagnostics"]["guard"] = "LLM-error"
-        out["answer"] = f"Could not produce a grounded answer (LLM/parse failure: {type(e).__name__}: {e})."
+        out["answer"] = f"Could not produce a grounded answer ({type(e).__name__}: {str(e)[:200]})."
         return out
     out["diagnostics"]["provider"] = provider
 
-    if parsed.get("not_found") is True:
+    if parsed.not_found:
         out["diagnostics"]["guard"] = "model-abstained"
         return out
 
     # G2 ------------------------------------------------------------------
     by_id = {f"S{i}": c for i, c in enumerate(chunks, 1)}
     verified, rejected = [], []
-    for cit in parsed.get("citations") or []:
-        sid = str(cit.get("source_id", "")).strip().upper()
-        quote = str(cit.get("quote", ""))
+    for cit in parsed.citations:
+        sid, quote = cit.source_id, cit.quote
         chunk = by_id.get(sid)
         if chunk is None:
-            rejected.append({**cit, "reason": f"unknown source id {sid!r}"})
+            rejected.append({"source_id": sid, "quote": quote,
+                             "reason": f"source id {sid!r} was not in the prompt"})
             continue
         ok, why = verify_quote(quote, chunk["text"])
         if ok:
@@ -170,12 +228,12 @@ def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TO
                     "printed_page": chunk.get("printed_page"),
                     "citation": citation_of(chunk),
                     "quote": quote,
-                    "supports": cit.get("supports", ""),
+                    "supports": cit.supports,
                     "match": why,
                 }
             )
         else:
-            rejected.append({**cit, "reason": why})
+            rejected.append({"source_id": sid, "quote": quote, "reason": why})
 
     out["rejected_citations"] = rejected
 
@@ -187,17 +245,18 @@ def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TO
 
     valid_ids = {v["source_id"] for v in verified}
     per_company = [
-        pc for pc in (parsed.get("per_company") or [])
-        if str(pc.get("source_id", "")).upper() in valid_ids
+        {"company": pc.company, "value": pc.value, "source_id": pc.source_id}
+        for pc in parsed.per_company
+        if pc.source_id in valid_ids
     ]
 
     out.update(
         {
             "not_found": False,
-            "answer": str(parsed.get("answer", "")).strip(),
+            "answer": parsed.answer.strip(),
             "citations": verified,
             "per_company": per_company,
-            "caveats": [str(c) for c in (parsed.get("caveats") or [])],
+            "caveats": (out.get("caveats") or []) + list(parsed.caveats),
         }
     )
     out["diagnostics"]["guard"] = "passed"

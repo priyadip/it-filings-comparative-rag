@@ -28,6 +28,7 @@ from config import COMPANIES, METRICS_CSV, METRICS_RAW  # noqa: E402
 import llm  # noqa: E402
 from answer import build_context, verify_quote  # noqa: E402
 from retriever import Retriever  # noqa: E402
+from schemas import MetricExtraction  # noqa: E402
 
 # --------------------------------------------------------------------------
 METRICS: dict[str, dict] = {
@@ -37,24 +38,28 @@ METRICS: dict[str, dict] = {
         "query": "total revenue from operations for the financial year consolidated statement of profit and loss",
         "hint": "Consolidated revenue from operations for FY2026 (year ended March 31, 2026). "
                 "Prefer the consolidated Statement of Profit and Loss or the financial highlights table.",
+        "plausible": (5_000.0, 1_000_000.0),
     },
     "revenue_usd": {
         "label": "Revenue",
         "canonical_unit": "USD mn",
         "query": "revenue in USD million for the year dollar revenue growth",
         "hint": "Full-year FY2026 revenue expressed in US dollars (USD million or USD billion).",
+        "plausible": (300.0, 60_000.0),
     },
     "op_margin_pct": {
         "label": "Operating / EBIT margin",
         "canonical_unit": "%",
         "query": "operating margin EBIT margin percentage for the year",
         "hint": "FY2026 operating margin or EBIT margin as a percentage. State which one it is in `basis`.",
+        "plausible": (1.0, 40.0),
     },
     "headcount": {
         "label": "Total headcount",
         "canonical_unit": "employees",
         "query": "total number of employees headcount as at March 31 2026",
         "hint": "Total employees/headcount at the end of FY2026 (as at March 31, 2026).",
+        "plausible": (5_000.0, 1_000_000.0),
     },
     "attrition_pct": {
         "label": "Attrition rate",
@@ -62,28 +67,30 @@ METRICS: dict[str, dict] = {
         "query": "attrition rate percentage voluntary attrition last twelve months IT services",
         "hint": "FY2026 attrition rate as a percentage. Note in `basis` whether it is voluntary, "
                 "LTM, IT services only, or group-wide.",
+        "plausible": (2.0, 45.0),
     },
 }
 
 SYSTEM = """You extract ONE metric for ONE company from excerpts of that company's annual report.
 
 Rules:
-- Use only the SOURCES. If the metric is not printed there, set "found": false.
+- Use only the SOURCES. If the metric is not printed there, set found = false.
 - Report the number EXACTLY as printed (keep the digit grouping, e.g. "1,23,456" or "423,076").
 - Never convert, never compute, never estimate. If only a different unit is printed, report that unit.
 - Prefer consolidated group figures over standalone, and the current fiscal year over prior years.
 
-Reply with ONLY this JSON:
-{
-  "found": true,
-  "value_as_printed": "423,076",
-  "unit": "INR million",
-  "fiscal_year": "FY2026",
-  "basis": "consolidated / voluntary LTM / IT services - whatever qualifies the number",
-  "source_id": "S3",
-  "quote": "verbatim sentence or table row from that source containing the number"
-}
-If not present: {"found": false, "reason": "..."}"""
+Reading annual-report tables - the traps that matter:
+- A "Note" or "Note No." column holds CROSS-REFERENCES (2.18, 26, 44), not values. Never
+  report a note number as the metric. A revenue figure is a large number; a note number is small.
+- Financial statements print the current year and the prior year side by side. Take the column
+  for the year ended March 31, 2026.
+- The unit is usually in a caption above the table ("(In ` crore)", "(INR in Million)"), not in
+  the row. Report the unit from that caption.
+- Row labels matter: "Total income" and "Revenue from operations" are different metrics.
+
+In `basis`, say what qualifies the number (consolidated vs standalone, voluntary vs LTM, IT
+services only vs group-wide). If the metric is absent, set found = false and give a reason."""
+
 
 UNIT_FACTORS = {          # -> (canonical unit, multiplier)
     "inr crore": ("INR crore", 1.0),
@@ -178,47 +185,59 @@ def extract_one(company: str, metric: str, retriever: Retriever) -> dict:
         return row
 
     user = (f"SOURCES\n-------\n{build_context(chunks)}\n\n"
-            f"COMPANY: {company}\nMETRIC: {spec['label']}\nDEFINITION: {spec['hint']}")
+            f"COMPANY: {company}\nMETRIC: {spec['label']}\nDEFINITION: {spec['hint']}\n"
+            f"EXPECTED UNIT: {spec['canonical_unit']} (report whatever unit is actually printed)")
     try:
-        raw, provider = llm.chat(SYSTEM, user, max_tokens=1800, temperature=0.0)
-        d = llm.extract_json(raw)
+        d, provider = llm.structured(SYSTEM, user, MetricExtraction, max_tokens=2000)
     except Exception as e:  # noqa: BLE001
-        row["reason"] = f"LLM/parse failure: {type(e).__name__}: {e}"
+        row["reason"] = f"LLM failure: {type(e).__name__}: {str(e)[:160]}"
         return row
     row["provider"] = provider
 
-    if not d.get("found"):
-        row["reason"] = str(d.get("reason", "model reported not present"))[:200]
+    if not d.found:
+        row["reason"] = str(d.reason or "model reported not present")[:200]
         return row
 
     by_id = {f"S{i}": c for i, c in enumerate(chunks, 1)}
-    chunk = by_id.get(str(d.get("source_id", "")).strip().upper())
+    chunk = by_id.get(d.source_id)
     if chunk is None:
-        row.update(found=True, reason=f"unknown source id {d.get('source_id')!r}")
+        row.update(found=True, reason=f"unknown source id {d.source_id!r}")
         return row
 
-    quote = str(d.get("quote", ""))
-    ok_q, why_q = verify_quote(quote, chunk["text"])
-    ok_n = number_in_chunk(str(d.get("value_as_printed", "")), chunk["text"])
-    val, canon, note = normalise(str(d.get("value_as_printed", "")),
-                                 str(d.get("unit", "")), spec["canonical_unit"])
+    # V1 quote, V2 digits-on-page, V3 unit, V4 magnitude
+    ok_q, why_q = verify_quote(d.quote, chunk["text"])
+    ok_n = number_in_chunk(d.value_as_printed, chunk["text"])
+    val, canon, note = normalise(d.value_as_printed, d.unit, spec["canonical_unit"])
+    lo, hi = spec["plausible"]
+    ok_mag = val is not None and canon == spec["canonical_unit"] and lo <= val <= hi
+    why_mag = "" if ok_mag else (
+        f"value {val} {canon} outside plausible {lo:g}-{hi:g} {spec['canonical_unit']}"
+        if val is not None else "unparseable"
+    )
+
+    reasons = []
+    if not ok_q:
+        reasons.append(f"quote unverified ({why_q})")
+    if not ok_n:
+        reasons.append("number not on cited page")
+    if not ok_mag:
+        reasons.append(why_mag)
 
     row.update(
         found=True,
         value=val,
-        value_as_printed=d.get("value_as_printed"),
-        unit=d.get("unit"),
-        fiscal_year=d.get("fiscal_year"),
-        basis=d.get("basis"),
+        value_as_printed=d.value_as_printed,
+        unit=d.unit,
+        fiscal_year=d.fiscal_year,
+        basis=d.basis,
         pdf_page=chunk["pdf_page"],
         printed_page=chunk.get("printed_page"),
         report_title=chunk["report_title"],
-        quote=quote,
+        quote=d.quote,
         canonical_unit=canon,
-        note="; ".join(x for x in [note] if x),
-        verified=bool(ok_q and ok_n and val is not None),
-        reason="" if (ok_q and ok_n and val is not None) else
-               f"quote={why_q}; number_on_page={ok_n}; parsed={val is not None}",
+        note=note,
+        verified=bool(ok_q and ok_n and ok_mag),
+        reason="; ".join(reasons),
     )
     return row
 

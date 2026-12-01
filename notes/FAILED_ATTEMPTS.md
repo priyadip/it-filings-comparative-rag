@@ -75,3 +75,82 @@ hypothetical.
     2,338 page records of flat text, no table structure, no page-label or
     coverage metadata, and page text line-wrapped mid-sentence. Kept on disk
     for reference; the pipeline no longer reads it.
+
+## Structured output (Instructor + Pydantic)
+
+11. **`instructor.Mode.TOOLS` with Groq — HTTP 400, unrepairable.**
+    With tool-calling, Groq validates the tool arguments against the schema
+    *server-side*. `gpt-oss-120b` improvised its own field names, emitting
+    `{"source": "S1", "detail": "..."}` instead of `source_id`/`quote`, and the
+    request was rejected with
+    `tool call validation failed: ... missing properties: 'source_id', 'quote'`.
+    The rejection happens before Instructor ever sees the output, so its
+    re-prompting loop cannot repair it. `Mode.TOOLS_STRICT` does not exist for
+    this provider (`Valid modes: json_mode, json_schema_mode,
+    markdown_json_mode, tool_call`). Fixed by using `Mode.JSON`, where
+    validation is Pydantic's and client-side, so Instructor re-prompts with the
+    real validation error and the answer is repaired.
+
+12. **`google-genai` SDK defaults to API version `v1` — 404 on the model.**
+    `models/gemini-3-flash-preview is not found for API version v1`. The model
+    only exists on `v1beta`. Fixed by pinning
+    `http_options=types.HttpOptions(api_version="v1beta")`.
+    Separately, `instructor.from_genai` needs `jsonref` installed or it raises
+    `ConfigurationError` before any request is made.
+
+## Retrieval quality — four measured failures and their fixes
+
+13. **`activation_fn=None` on the cross-encoder silently applies a sigmoid.**
+    "None" means "the model's configured default", which for
+    `bge-reranker-v2-m3` is a sigmoid. Every score came back in (0, 1), so the
+    abstention threshold expressed in logits could never fire. Measured on one
+    pair: relevant 0.3196 / irrelevant 0.0000 under sigmoid, versus -0.76 /
+    -10.85 with `torch.nn.Identity()`. Switched to Identity.
+
+14. **The per-company branch query was polluted by the other companies' names.**
+    Running "Compare the FY2026 revenue of Infosys, Wipro and HCLTech" verbatim
+    inside the HCLTech branch spent most of the query's weight on the other two.
+    The branch returned HCLTech pages about EPS and service lines instead of the
+    revenue table, two of the three companies dropped out of the evidence, and
+    the answerer refused — correctly, but uselessly. Fixed by stripping the
+    other companies' aliases per branch (`_focus_query`).
+
+15. **The cross-encoder was scoring pages against the multi-company question.**
+    Judged against "compare Infosys, Wipro and HCLTech", every Wipro passage
+    scored negative (-0.57 … -2.82) while HCLTech's scored +3.76 — the reranker
+    was deciding which company the question was "really" about rather than which
+    page answers it. Fixed by reranking each branch's candidates against that
+    branch's own focused query.
+
+16. **RRF starved the one page that mattered.**
+    Wipro's consolidated P&L (PDF p.284, the page carrying 926,240) sits at
+    dense rank 11 and BM25 rank 2,526 — "revenue from operations" is ubiquitous
+    in a 548-page report. Reciprocal rank fusion therefore scored it below 24
+    other chunks and it never reached the cross-encoder, which scores it -0.13,
+    better than every chunk RRF *did* shortlist (best -0.42). Fixes, in order of
+    effect: shortlist the union of each retriever's own top-K (not just the
+    fused top-K); interleave branches round-robin before the global cap so
+    truncation cannot delete a whole company; add deterministic domain query
+    expansion (FY26/FY2026, attrition/voluntary/LTM, …); raise the context from
+    8 to 12 passages so a three-way comparison gives each company 4 slots.
+    Together these took the evidence-retrieved rate on a 12-figure probe from
+    8/12 to 11/12.
+
+17. **A per-retriever pick could sit outside the fused pool — `KeyError`.**
+    Shortlisting from each retriever's top-K introduced candidates that had no
+    entry in the RRF `pooled` dict, which crashed the rerank step. Caught by
+    the retrieval probe, not by a unit test; such candidates are now given a
+    pooled entry with `rrf = 0.0`.
+
+## Abstention
+
+18. **A relevance threshold alone cannot produce honest refusals.**
+    Calibrating the cross-encoder score over the whole gold set
+    (`eval/calibrate_threshold.py`) showed the distributions *overlap*:
+    answerable questions span +0.24 … +7.93, unanswerable ones -0.47 … +4.08.
+    The worst case is "What was TCS's revenue from operations in FY2026?" at
+    **+4.08**, higher than 8 of the 15 answerable questions — its wording
+    matches our revenue pages almost exactly. No single threshold separates
+    them: the best one gets 17/21. So the threshold was left deliberately
+    permissive and a separate guard (G0) refuses by company name, with quote
+    and number verification (G2/G3) doing the real work.

@@ -18,6 +18,7 @@ The maximum cross-encoder logit is kept and returned: it is the abstention
 signal used by the answerer ("not found in the reports").
 """
 from __future__ import annotations
+import itertools
 import json
 import math
 import re
@@ -29,9 +30,49 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config import (CAND_PER_BRANCH, CHUNKS_JSONL, COMPANIES, COMPANY_ALIASES,  # noqa: E402
-                    CONTEXT_TOP, EMB_NPY, EMBED_MODEL, RERANK_TOP, RRF_K)
+                    CONTEXT_TOP, EMB_NPY, EMBED_MODEL, RERANK_PER_BRANCH,
+                    RERANK_TOP, RRF_K)
 import embedder  # noqa: E402
 from bm25 import BM25  # noqa: E402
+
+
+# Annual-report vocabulary. Deterministic, no LLM call, no latency: the same
+# disclosure is written differently by different companies, and a user types it
+# differently again. Each matching rule adds ONE extra query variant, whose
+# BM25 and dense lists are fused with the original.
+EXPANSIONS: list[tuple[str, str]] = [
+    (r"\bfy\s*-?\s*26\b|\bfy\s*-?\s*2026\b|\b2025-26\b",
+     "FY2026 FY26 year ended March 31 2026"),
+    (r"\battrition\b",
+     "attrition rate voluntary attrition LTM attrition employee turnover"),
+    (r"\b(headcount|employees|workforce|staff)\b",
+     "total employees headcount workforce as at March 31 2026"),
+    (r"\brevenue\b",
+     "revenue from operations total income consolidated statement of profit and loss"),
+    (r"\b(margin|profitability)\b",
+     "operating margin EBIT margin EBITDA margin operating profit"),
+    (r"\b(geograph|region|america|europe)\w*",
+     "revenue by geography geographic segment North America Europe Rest of the World"),
+    (r"\b(vertical|industry|segment)\w*",
+     "revenue by vertical industry segment business segment information"),
+    (r"\b(ai|artificial intelligence|genai|generative)\b",
+     "artificial intelligence AI generative AI investments capability"),
+    (r"\brisk\w*",
+     "principal risks risk management key risks mitigation"),
+]
+
+
+def expand_query(query: str, max_variants: int = 3) -> list[str]:
+    """[original, +domain terms, ...] - the original is always first."""
+    out = [query]
+    extras = [rep for pat, rep in EXPANSIONS if re.search(pat, query, flags=re.I)]
+    if extras:
+        out.append(query + " " + " ".join(extras[:3]))
+    for rep in extras[3:]:
+        if len(out) >= max_variants:
+            break
+        out.append(query + " " + rep)
+    return out[:max_variants]
 
 
 def detect_companies(question: str) -> list[str]:
@@ -78,25 +119,59 @@ class Retriever:
         top = top[np.argsort(-sims[top])]
         return [(allowed[j], float(sims[j])) for j in top]
 
-    def _branch(self, query: str, qvec, company: str | None, k: int):
+    def _focus_query(self, question: str, company: str, others: list[str]) -> str:
+        """Query for one company's branch, with the OTHER companies' names removed.
+
+        "Compare the FY2026 revenue of Infosys, Wipro and HCLTech" run verbatim
+        inside the HCLTech branch spends most of its lexical and semantic weight
+        on Infosys and Wipro. Measured effect: the branch returned HCLTech pages
+        about EPS and service lines instead of the revenue table, the comparison
+        lost two of its three companies, and the answerer correctly - but
+        uselessly - refused. Stripping the other names fixes the branch.
+        """
+        q = question
+        for other in others:
+            for alias in sorted(COMPANY_ALIASES.get(other, []), key=len, reverse=True):
+                q = re.sub(rf"(?<![a-z]){re.escape(alias)}(?![a-z])", " ", q, flags=re.I)
+        # tidy the wreckage left by deleting names: ", and .", "of and X", "X and ."
+        q = re.sub(r"[,\s]*\b(?:and|&)\b[,\s]*(?=[.?!,]|$)", " ", q, flags=re.I)
+        q = re.sub(r"\b(of|across|between|for)\b[,\s]*\b(and|&)\b", r"\1", q, flags=re.I)
+        q = re.sub(r"[,\s]{2,}", " ", q)
+        q = re.sub(r"\s+([.?!,])", r"\1", q)
+        q = re.sub(r"\s{2,}", " ", q).strip(" ,;")
+        return f"{company} {q}" if company.lower() not in q.lower() else q
+
+    def _branch(self, variants: list[str], qvecs, company: str | None, k: int):
+        """Retrieve for one company using every query variant.
+
+        Each variant contributes its own BM25 and dense ranked list, and all of
+        them are fused. This is what makes retrieval robust to the wording of
+        the question: the same fact is reachable whether the user types "FY26"
+        or "FY2026", "attrition" or "voluntary attrition".
+        """
         allowed_set = self.by_company.get(company, set()) if company else set(range(len(self.chunks)))
         allowed = sorted(allowed_set)
         if not allowed:
-            return [], {}
+            return [], {}, []
         ranks: list[list[int]] = []
         detail: dict[int, dict] = {}
-        if self.bm25 is not None:
-            bm = self.bm25.search(query, top_k=k, allowed=allowed_set)
-            ranks.append([i for i, _ in bm])
-            for r, (i, s) in enumerate(bm):
-                detail.setdefault(i, {})["bm25"] = s
-                detail[i]["bm25_rank"] = r + 1
-        if self.emb is not None:
-            dn = self._dense_rank(qvec, allowed, k)
-            ranks.append([i for i, _ in dn])
-            for r, (i, s) in enumerate(dn):
-                detail.setdefault(i, {})["dense"] = s
-                detail[i]["dense_rank"] = r + 1
+        for vi, variant in enumerate(variants):
+            if self.bm25 is not None:
+                bm = self.bm25.search(variant, top_k=k, allowed=allowed_set)
+                ranks.append([i for i, _ in bm])
+                for r, (i, s) in enumerate(bm):
+                    d = detail.setdefault(i, {})
+                    if s > d.get("bm25", float("-inf")):
+                        d["bm25"] = s
+                        d["bm25_rank"] = r + 1
+            if self.emb is not None and qvecs is not None:
+                dn = self._dense_rank(qvecs[vi], allowed, k)
+                ranks.append([i for i, _ in dn])
+                for r, (i, s) in enumerate(dn):
+                    d = detail.setdefault(i, {})
+                    if s > d.get("dense", float("-inf")):
+                        d["dense"] = s
+                        d["dense_rank"] = r + 1
         fused: dict[int, float] = defaultdict(float)
         for lst in ranks:
             for r, i in enumerate(lst):
@@ -104,7 +179,7 @@ class Retriever:
         for i, s in fused.items():
             detail[i]["rrf"] = s
         order = sorted(fused.items(), key=lambda kv: -kv[1])
-        return order, detail
+        return order, detail, ranks
 
     # ------------------------------------------------------------------ search
     def search(self, question: str, top_k: int = CONTEXT_TOP, companies: list[str] | None = None,
@@ -114,28 +189,92 @@ class Retriever:
         branches: list[str | None] = targets if targets else [None]
         multi = len(branches) > 1
 
-        qvec = None
+        # one focused query per branch, then expand each into variants
+        branch_variants: list[list[str]] = []
+        for comp in branches:
+            if comp is None:
+                base = question
+            elif multi:
+                base = self._focus_query(question, comp, [c for c in branches if c and c != comp])
+            else:
+                base = f"{comp} {question}" if comp.lower() not in question.lower() else question
+            branch_variants.append(expand_query(base))
+
+        # encode every variant of every branch in a single batched call
+        qvecs_per_branch: list[object] = [None] * len(branches)
         if self.emb is not None:
-            qvec = embedder.encode(self.embed_model, [question], is_query=True)[0]
+            flat = [v for vs in branch_variants for v in vs]
+            vecs = embedder.encode(self.embed_model, flat, is_query=True)
+            at = 0
+            for bi, vs in enumerate(branch_variants):
+                qvecs_per_branch[bi] = vecs[at: at + len(vs)]
+                at += len(vs)
 
         pooled: dict[int, dict] = {}
-        for comp in branches:
-            query = f"{comp} {question}" if comp and comp.lower() not in question.lower() else question
-            order, detail = self._branch(query, qvec, comp, cand_per_branch)
+        branch_picks: list[list[int]] = []  # one candidate list per company
+        branch_query: dict[int, str] = {}   # which query each candidate is judged against
+        for bi, comp in enumerate(branches):
+            variants = branch_variants[bi]
+            query = variants[0]
+            order, detail, ranks = self._branch(variants, qvecs_per_branch[bi], comp, cand_per_branch)
             for i, s in order[:cand_per_branch]:
                 if i not in pooled or s > pooled[i].get("rrf", 0):
                     pooled[i] = {**detail.get(i, {}), "rrf": s, "branch": comp}
+
+            # The reranker only judges what it is shown, so recall into the
+            # shortlist must not depend on the fused ranking. Wipro's
+            # consolidated P&L sits at dense rank 11 and BM25 rank 2,526: RRF
+            # put it outside the top 24, yet the cross-encoder scores it -0.13,
+            # better than every chunk RRF did shortlist (best -0.42). So take
+            # the union of each retriever's own top-K as well as the fused top-K.
+            per = max(4, RERANK_PER_BRANCH // (len(ranks) + 1))
+            picks: list[int] = []
+            for lst in ranks:                       # BM25 top-K, dense top-K
+                picks.extend(lst[:per])
+            picks.extend(i for i, _ in order[:per])  # fused top-K
+            mine: list[int] = []
+            for i in picks:
+                if i not in branch_query:
+                    branch_query[i] = query
+                    mine.append(i)
+                # A per-retriever pick can sit outside the fused top-N, so it may
+                # have no `pooled` entry yet; give it one or the rerank step
+                # raises KeyError on it.
+                if i not in pooled:
+                    d = detail.get(i, {})
+                    pooled[i] = {**d, "rrf": d.get("rrf", 0.0), "branch": comp}
+            branch_picks.append(mine)
+
+        # Interleave the branches round-robin before applying the global cap,
+        # so truncating the shortlist never deletes a whole company.
+        shortlist: list[int] = []
+        for row in itertools.zip_longest(*branch_picks):
+            shortlist.extend(i for i in row if i is not None)
 
         cands = sorted(pooled.items(), key=lambda kv: -kv[1]["rrf"])
         if not cands:
             return [], {"max_rerank": float("-inf"), "targets": targets, "n_cands": 0}
 
-        head = cands[:RERANK_TOP] if do_rerank else cands[:top_k]
         if do_rerank:
-            scores = embedder.rerank(question, [self.chunks[i]["text"][:4000] for i, _ in head])
-            for (i, meta), sc in zip(head, scores):
-                meta["rerank"] = float(sc)
-            head = sorted(head, key=lambda kv: -kv[1]["rerank"])
+            # every branch is represented in the pool the cross-encoder judges
+            head = [(i, pooled[i]) for i in shortlist[:RERANK_TOP]]
+        else:
+            head = cands[:top_k]
+        if do_rerank:
+            # Each candidate is scored against ITS OWN branch query. Judging a
+            # Wipro page against "compare Infosys, Wipro and HCLTech" scored
+            # every Wipro passage negative (-0.57 .. -2.82) while HCLTech pages
+            # scored +3.76, purely because the question names three companies -
+            # so the reranker was deciding which company the question was
+            # "really" about instead of which page answers it.
+            groups: dict[str, list[int]] = {}
+            for i, _ in head:
+                groups.setdefault(branch_query.get(i, question), []).append(i)
+            for gq, idxs in groups.items():
+                scores = embedder.rerank(gq, [self.chunks[i]["text"][:4000] for i in idxs])
+                for i, sc in zip(idxs, scores):
+                    pooled[i]["rerank"] = float(sc)
+            head = sorted(head, key=lambda kv: -kv[1].get("rerank", float("-inf")))
         else:
             for i, meta in head:
                 meta["rerank"] = meta["rrf"]
