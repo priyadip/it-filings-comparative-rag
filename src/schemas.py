@@ -40,7 +40,7 @@ class Citation(BaseModel):
     @classmethod
     def _quote(cls, v: str) -> str:
         v = v.strip()
-        if len(v) < 8:
+        if len(v) < 6:
             raise ValueError("quote is too short to be verifiable; copy a full phrase or table row")
         return v
 

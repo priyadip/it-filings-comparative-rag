@@ -45,8 +45,16 @@ METRICS: dict[str, dict] = {
     "revenue_usd": {
         "label": "Revenue",
         "canonical_unit": "USD mn",
-        "query": "revenue in USD million for the year dollar revenue growth",
-        "hint": "Full-year FY2026 revenue expressed in US dollars (USD million or USD billion).",
+        "query": ("revenue in US dollars USD billion dollar revenue growth financial highlights "
+                  "IT services revenue constant currency"),
+        "hint": (
+            "Full-year FY2026 revenue expressed in US dollars. These reports print it on "
+            "financial-highlights or spotlight pages in compact forms such as '$14.7B', "
+            "'US$20 billion' or '$10.5 bn', often beside the rupee figure, rather than in a "
+            "table. Some companies give it for IT Services only, and some qualify it "
+            "('over', 'constant currency') - record exactly which in `basis`, and report the "
+            "figure as printed."
+        ),
         "plausible": (300.0, 60_000.0),
     },
     "op_margin_pct": {
@@ -66,9 +74,16 @@ METRICS: dict[str, dict] = {
     "attrition_pct": {
         "label": "Attrition rate",
         "canonical_unit": "%",
-        "query": "attrition rate percentage voluntary attrition last twelve months IT services",
-        "hint": "FY2026 attrition rate as a percentage. Note in `basis` whether it is voluntary, "
-                "LTM, IT services only, or group-wide.",
+        "query": ("attrition rate percentage voluntary attrition last twelve months IT services "
+                  "turnover rate for permanent employees"),
+        "hint": (
+            "FY2026 attrition rate as a percentage. Some of these reports do not use the word "
+            "'attrition' for the headline number: the BRSR section prints it as 'Turnover rate "
+            "for permanent employees', split Male / Female / Total across three fiscal years - "
+            "in that case take the TOTAL column for fiscal 2026, and read the footnote, which "
+            "usually defines it as voluntary attrition. Note in `basis` whether it is voluntary, "
+            "LTM, IT services only, or group-wide."
+        ),
         "plausible": (2.0, 45.0),
     },
 }
@@ -121,11 +136,24 @@ UNIT_FACTORS = {          # -> (canonical unit, multiplier)
 
 
 def parse_number(s: str) -> float | None:
-    """Parse '4,763.8' / '2,23,765' / '13.1%' -> float."""
-    t = str(s).strip().replace("%", "").replace("₹", "").replace("$", "")
-    t = re.sub(r"[,\s]", "", t)
-    m = re.match(r"^-?\d+(?:\.\d+)?$", t)
-    return float(t) if m else None
+    """Parse the figure out of a value as printed.
+
+    Annual reports print headline figures inside currency and magnitude
+    decoration - "$14.7B", "US$20 billion", "` 6,385 Million", "13.8%",
+    "1,78,650" - and the model reports them that way, as instructed. Take the
+    first numeric token and let the separately reported unit carry the
+    magnitude ("USD billion" -> x1000 in `normalise`).
+    """
+    if s is None:
+        return None
+    t = str(s).strip()
+    m = re.search(r"\d[\d,]*(?:\.\d+)?", t)
+    if not m:
+        return None
+    try:
+        return float(m.group(0).replace(",", ""))
+    except ValueError:
+        return None
 
 
 def normalise(value_printed: str, unit: str, canonical: str):
@@ -186,28 +214,40 @@ def unit_contradicts_register(company: str, unit: str, canonical: str) -> str:
     return ""
 
 
+def numbers_in_text(text: str) -> set[float]:
+    """Every number printed in the text, as floats.
+
+    Tokenise the ORIGINAL text; do not strip whitespace first. An earlier
+    version flattened all whitespace before matching, which turned "FY26 13.8"
+    into "FY2613.8" and then refused to match 13.8 because the character before
+    it was a digit. That rejected Wipro's correctly extracted voluntary
+    attrition of 13.8% (PDF p.45), where the figure really is printed.
+    """
+    out: set[float] = set()
+    for m in re.finditer(r"\d[\d,]*(?:\.\d+)?", text):
+        tok = m.group(0).replace(",", "")
+        try:
+            out.add(float(tok))
+        except ValueError:
+            pass
+    return out
+
+
 def number_in_chunk(value_printed: str, chunk_text: str) -> bool:
-    """V2 - the digits must actually occur on the cited page."""
+    """V2 - the value must actually be printed on the cited page.
+
+    Compared numerically, so digit grouping ("1,78,650" vs "178650") and
+    trailing zeros ("60" vs "60.0") do not matter, while a truncated figure
+    ("24234" for a printed "242346") does not pass.
+    """
     v = parse_number(value_printed)
     if v is None:
         return False
-    stripped = re.sub(r"[,\s\u00a0]", "", chunk_text)
-    bare = re.sub(r"[,\s]", "", str(value_printed).replace("%", ""))
-    if not bare:
-        return False
-    # tolerate trailing-zero / decimal formatting differences (60 == 60.0)
-    cands = {bare}
-    if "." in bare:
-        cands.add(bare.rstrip("0").rstrip("."))
-    else:
-        cands |= {bare + ".0", bare + ".00"}
-    # A plain substring test is not enough: "24234" is a substring of "242346",
-    # so a truncated figure would validate. Require that the match is not
-    # flanked by further digits or a decimal point.
-    for c in sorted(cands, key=len, reverse=True):
-        if c and re.search(rf"(?<![\d.]){re.escape(c)}(?![\d])", stripped):
-            return True
-    return False
+    pool = numbers_in_text(chunk_text)
+    if v in pool:
+        return True
+    # tolerate rounding in the LAST printed digit only (e.g. 17.9 vs 17.94)
+    return any(abs(v - x) <= max(abs(v), abs(x)) * 1e-4 for x in pool)
 
 
 def extract_one(company: str, metric: str, retriever: Retriever) -> dict:

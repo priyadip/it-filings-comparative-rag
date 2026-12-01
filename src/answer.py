@@ -96,7 +96,10 @@ def verify_quote(quote: str, chunk_text: str) -> tuple[bool, str]:
     also be present in the chunk, whatever the overlap says.
     """
     q, t = _norm(quote), _norm(chunk_text)
-    if len(q) < 8:
+    # 6, not 8: a headline figure on an infographic page is sometimes printed
+    # as little as "$14.7B", and there is no longer sentence to quote. Figure
+    # integrity is enforced by the number check below regardless of length.
+    if len(q) < 6:
         return False, "quote too short"
 
     missing = _numbers(quote) - _numbers(chunk_text)
@@ -110,7 +113,12 @@ def verify_quote(quote: str, chunk_text: str) -> tuple[bool, str]:
         return False, "empty quote"
     tt = set(_tokens(chunk_text))
     overlap = sum(1 for w in qt if w in tt) / len(qt)
-    if overlap >= 0.85:
+    # 0.75, not 0.85: this check guards WORDING only. Figure integrity is
+    # enforced separately and absolutely by the number check above, so a
+    # slightly loose wording threshold cannot let a wrong number through. At
+    # 0.85 it rejected LTIMindtree's correctly extracted 13.3% attrition
+    # (overlap 0.80) purely because the model re-wrapped the sentence.
+    if overlap >= 0.75:
         return True, f"overlap {overlap:.2f}"
     return False, f"overlap {overlap:.2f}"
 
