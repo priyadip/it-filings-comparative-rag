@@ -392,3 +392,37 @@ hypothetical.
     answer` a cycle. The real fault was older: `metrics_extract` importing
     `build_context` from `answer` is backwards layering. Lifted into
     `online/context.py`, which both now import.
+
+## The ranking router hijacked a question it did not understand
+
+36. **"Which company's employees are most happy with their manager?" was
+    answered with a HEADCOUNT ranking.**
+    The metric router matched keywords anywhere in the question, and the word
+    "employees" is a headcount keyword. So a question about manager
+    satisfaction returned "Infosys has the highest total headcount, at
+    3,28,594" - confidently, with five verified citations, and completely beside
+    the point. That is worse than the failure it replaced: a wrong answer to a
+    different question is harder to notice than no answer.
+    Fixed by matching only the SUBJECT of the comparison - the span after the
+    ranking cue - plus an explicit stop-list of subjects that are plainly not
+    tabled metrics (happy, satisfied, engagement, trust, culture, diversity,
+    emissions, governance...). "most happy with their manager" yields the
+    subject "happy with their manager", which matches nothing and falls through
+    to retrieval. Validated on 13 routing cases, all correct, and the five
+    hijack cases are now regression tests in online/eval/test_aggregate.py.
+
+37. **A superlative over a measure only ONE report discloses.**
+    Earlier output: "Wipro's employees show the highest reported trust in their
+    manager at 83%". Audited against the PDFs:
+      * the figure is **right** - Wipro PDF p.85 prints "trust in manager (83%)"
+        in the Employee Engagement Survey's engagement-driver list;
+      * "highest" is **unsupported** - searching all five reports for that
+        measure returns 1 page, in Wipro. None of the other four disclose a
+        comparable score, so there is nothing to be highest of.
+    A superlative over a sample of one is not a comparison. The system now
+    abstains on the ranking form of the question, which is the correct answer
+    (the ranking genuinely cannot be determined), while the single-company
+    form - "What does Wipro report about employee trust in their manager?" -
+    returns "83% of associates trust their manager" with an exact-verified
+    quote from p.85. The information stays reachable; only the false comparison
+    is gone.

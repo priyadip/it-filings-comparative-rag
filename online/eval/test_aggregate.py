@@ -55,6 +55,19 @@ def main() -> int:
     check("an unmappable ranking question falls through to retrieval",
           aggregate_answer("Which company has the best office culture?") is None)
 
+    # Regression: matching keywords anywhere in the question routed
+    # "which company's employees are most happy with their manager?" to
+    # HEADCOUNT, because it contains the word "employees". It then answered a
+    # different question confidently, which is worse than not answering. The
+    # subject of the comparison is what must match, not any word in it.
+    for q in ("which company's employees are most happy with their manager?",
+              "Which company has the most engaged employees?",
+              "Which company's employees trust their manager the most?",
+              "Which company has the best diversity among its employees?",
+              "Which company has the most satisfied workforce?"):
+        check("a non-metric subject does not hijack a metric",
+              match_metric(q) is None and aggregate_answer(q) is None, q[:48])
+
     print("\nanswer properties")
     for q in ("Which company has the highest attrition rate?",
               "Which company employs the most people?",

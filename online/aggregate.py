@@ -57,22 +57,64 @@ def direction(question: str) -> str:
     return "compare"
 
 
-def match_metric(question: str) -> str | None:
-    """Route a question to a metric by keyword, longest keyword winning.
+# Where the comparison's SUBJECT starts: everything after the ranking cue.
+_CUE = re.compile(
+    r"\b(highest|lowest|most|least|largest|smallest|greatest|maximum|minimum|"
+    r"max|min|biggest|fewest|top|bottom|best|worst|rank(?:ed|ing)?|compare|"
+    r"comparison)\b", re.I)
+# Subjects that are plainly NOT one of the tabled metrics. Present so that a
+# question whose subject we do not measure falls through to retrieval instead of
+# being answered with a different metric that happens to share a word.
+_SUBJECT_STOP = re.compile(
+    r"\b(happy|happiest|satisf\w*|engag\w*|trust|moral\w*|culture|sentiment|"
+    r"wellbeing|well-being|diverse|diversity|inclusive|training|learning|"
+    r"reputation|brand|innovat\w*|sustainab\w*|carbon|emission|governance|"
+    r"litigation|risk|award|recognition|client|customer)\b", re.I)
 
-    Scored rather than first-match, because the vocabularies overlap: in Indian
-    reporting "turnover" is revenue while "turnover rate" is attrition, and a
-    question about dollars should reach the USD metric rather than the rupee one.
+
+def _subject(question: str) -> str:
+    """The span a ranking question is actually asking about.
+
+    Matching metric keywords anywhere in the question is far too loose: "which
+    company's employees are most happy with their manager?" contains the word
+    "employees" and was therefore answered with a HEADCOUNT ranking - a
+    confident answer to a different question, which is worse than no answer.
+    The subject is what follows the ranking cue, so "most happy with their
+    manager" yields "happy with their manager" and matches no metric.
     """
-    q = " " + question.lower() + " "
+    m = _CUE.search(question)
+    if not m:
+        return question
+    tail = question[m.end():]
+    words = re.findall(r"[\w'&-]+", tail)
+    return " ".join(words[:8])
+
+
+def match_metric(question: str) -> str | None:
+    """Route a ranking question to a metric, or None to fall through.
+
+    Deliberately conservative: it must be clear that the question is about a
+    metric we hold verified figures for. Anything else belongs to retrieval,
+    which can at least say "not found" honestly.
+    """
+    subject = _subject(question)
+    if _SUBJECT_STOP.search(subject):
+        return None
+    hay = " " + subject.lower() + " "
     best, best_score = None, 0.0
     for key, spec in METRICS.items():
         score = 0.0
         for kw in spec.get("keywords") or []:
-            if re.search(rf"(?<![a-z]){re.escape(kw.lower())}(?![a-z])", q):
+            if re.search(rf"(?<![a-z]){re.escape(kw.lower())}(?![a-z])", hay):
                 score = max(score, len(kw))      # longest matching keyword wins
         if score > best_score:
             best, best_score = key, score
+    if best is None:
+        return None
+    # A currency qualifier anywhere in the question decides INR vs USD revenue.
+    if best == "revenue_inr" and re.search(
+            r"\b(usd|dollar|dollars|us\$|\$)\b", question, re.I):
+        return "revenue_usd"
     return best
 
 
