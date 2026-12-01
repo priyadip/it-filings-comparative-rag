@@ -326,3 +326,35 @@ hypothetical.
     or waste intensity ratio and correctly carry GJ or kilolitres instead of a
     currency. Excluding that context took it to **29/29**. A guardrail whose
     scope is wrong teaches you to ignore it, which is worse than not having it.
+
+## Auto-registering a new report
+
+31. **Inferring a company name from an annual-report PDF is unreliable, and the
+    obvious signals are the worst ones.**
+    Measured by deleting the register and rebuilding it from the five PDFs:
+      * PDF metadata `author` gave **"Sameer Srivastava"** — the name of the
+        person who produced one of the files. Dropped as a signal entirely.
+      * most-frequent capitalised cover-page phrase gave
+        **"CORPORATE OVERVIEW"**.
+      * preferring the *fuller* name, by scanning 60 pages instead of 8 and
+        ranking by word count, was worse again: "Infosys Singapore Pte",
+        "HCLTech Career Shaper", "Mahindra Group", "The Wipro Innovation" —
+        because the statutory pages name every entity in the group.
+    What works: the name that is both frequent on the cover **and** present in
+    the filename. 3/5 exact, and the other 2 ("LTM", "TechM") are what those
+    covers actually print, so discovery is being faithful to the document. The
+    inferred name is printed for review, and a wrong label is cosmetic — it
+    changes how a citation reads, not whether it is correct.
+
+32. **Fiscal year: "2025-26" names the year it ENDS in.**
+    Reading the first number put four of the five reports a year out (FY2025
+    instead of FY2026). Fixed by computing the end year from the span and by
+    weighting "year ended March 31, YYYY" highest, since that phrase is
+    authoritative. Now 5/5.
+
+33. **The field that actually matters is the one that can be counted.**
+    `inr_unit` decides whether 926,240 means ₹92,624 crore or ₹926,240 crore —
+    a 10x error that already reached a chart once. It is inferred by counting
+    the unit declared on every page that carries a financial statement and
+    taking the majority, rather than read once and trusted: **5/5 correct**.
+    Where a signal can be counted across a document, count it.

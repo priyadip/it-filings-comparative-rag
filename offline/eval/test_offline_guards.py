@@ -24,8 +24,9 @@ if __package__ in (None, ""):
 
 import numpy as np
 
-from offline.settings import (CHUNKS_JSONL, COMPANIES, MIN_MD_COVERAGE,
-                              PAGES_JSONL, available_embed_models, emb_path)
+from offline.settings import (CHUNKS_JSONL, COMPANIES, DOCS_DIR,
+                              MIN_MD_COVERAGE, PAGES_JSONL,
+                              available_embed_models, emb_path)
 
 FAILURES: list[str] = []
 
@@ -115,6 +116,28 @@ def main() -> int:
                if (c["company"], c["pdf_page"]) not in page_keys]
     check("no chunk cites a page that does not exist", not orphans,
           f"{len(orphans)} orphan(s)")
+
+    # 4b --------------------------------------------- register <-> corpus agree
+    # The "drop a PDF and run offline" workflow fails silently if the register
+    # and the built data disagree: a renamed company would leave chunks nobody
+    # can route to, and a newly dropped PDF would never be ingested. Both
+    # directions are checked.
+    from offline.settings import SOURCES
+    registered = {s_["company"] for s_ in SOURCES}
+    in_corpus = {p["company"] for p in pages}
+    check("every registered report was ingested",
+          not (registered - in_corpus),
+          f"missing from data: {sorted(registered - in_corpus)}")
+    check("every ingested report is in the register",
+          not (in_corpus - registered),
+          f"not in config/sources.yaml: {sorted(in_corpus - registered)}")
+
+    files_registered = {s_["file"] for s_ in SOURCES}
+    files_on_disk = {f.name for f in DOCS_DIR.glob("*.pdf")}
+    check("every PDF in DOCs/ is registered",
+          not (files_on_disk - files_registered),
+          f"unregistered PDFs (run offline/discover.py): "
+          f"{sorted(files_on_disk - files_registered)}")
 
     # 5 ----------------------------------------------------------- index shape
     for model in available_embed_models():

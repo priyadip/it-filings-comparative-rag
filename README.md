@@ -228,30 +228,42 @@ Full tables and the answer transcript are in **[`online/eval/RESULTS.md`](online
 
 | config | r@1 | r@3 | r@5 | MRR | s/query |
 |---|---|---|---|---|---|
-| bm25-only | 0.38 | 0.77 | 0.92 | 0.599 | 0.02 |
-| dense-only `bge-m3` | 0.77 | 0.85 | 0.92 | 0.825 | 1.03 |
-| hybrid RRF `bge-m3` | 0.69 | 0.85 | 0.85 | 0.790 | 0.08 |
-| hybrid + rerank `bge-m3` | 0.77 | **1.00** | **1.00** | 0.885 | 1.37 |
-| **dense-only `qwen3-0.6b`** | **0.85** | **1.00** | **1.00** | **0.923** | 0.62 |
-| hybrid RRF `qwen3-0.6b` | 0.85 | 0.85 | 0.92 | 0.878 | 0.09 |
-| hybrid + rerank `qwen3-0.6b` | 0.69 | **1.00** | **1.00** | 0.846 | 0.95 |
+| bm25-only | 0.46 | 0.85 | 0.92 | 0.644 | 0.02 |
+| dense-only `bge-m3` | 0.85 | 0.92 | 0.92 | 0.896 | 1.07 |
+| hybrid RRF `bge-m3` | 0.69 | 0.92 | 0.92 | 0.817 | 0.09 |
+| hybrid + rerank `bge-m3` | 0.85 | **1.00** | **1.00** | 0.923 | 1.35 |
+| **dense-only `qwen3-0.6b`** | **0.92** | **1.00** | **1.00** | **0.962** | 0.59 |
+| hybrid RRF `qwen3-0.6b` | 0.85 | 0.85 | **1.00** | 0.881 | 0.08 |
+| hybrid + rerank `qwen3-0.6b` | 0.77 | 0.92 | **1.00** | 0.865 | 0.95 |
 
-Three findings, including two that went against expectation:
+Four findings, three of which went against expectation:
 
-1. **BM25 alone is the weakest option** (MRR 0.599). "Revenue from operations" appears
-   on 15 pages of one report, so lexical matching cannot tell the consolidated P&L from
-   an energy-intensity ratio that happens to divide by it.
-2. **RRF fusion scores *worse* than dense alone** (0.790 vs 0.825 for `bge-m3`). This is
-   the Wipro case generalised: fusing a strong dense ranking with a noisy lexical one
-   drags good pages down. Hybrid earns its place only **with** the cross-encoder, which
-   lifts r@3 from 0.85 to 1.00 — so what the pipeline really needs is BM25 for *recall
-   into the shortlist* and the cross-encoder for *ranking*, not RRF for ranking.
-3. **The cheaper embedding model wins**, and contradicts the default this repo shipped
-   with. See the decision table in §3.
+1. **BM25 alone is the weakest option** (MRR 0.644). "Revenue from operations" appears on
+   15 pages of one report, so lexical matching cannot tell the consolidated P&L from an
+   energy-intensity ratio that happens to divide by it.
+2. **RRF fusion scores *worse* than dense alone** (0.817 vs 0.896 for `bge-m3`). Fusing a
+   strong dense ranking with a noisy lexical one drags good pages down — the Wipro case
+   generalised. Hybrid earns its place only **with** the cross-encoder, which lifts
+   `bge-m3` from 0.896 to 0.923. So what the pipeline needs from BM25 is *recall into the
+   shortlist*, not ranking.
+3. **Enriching chunk captions improved retrieval, not just correctness.** Attaching each
+   page's unit declarations and statement scope (standalone vs consolidated) to its table
+   chunks was done to stop two misstatements; it also raised **every** configuration —
+   `bge-m3` hybrid+rerank 0.885 → 0.923, `qwen3` dense-only 0.923 → 0.962, even bm25-only
+   0.599 → 0.644. Context that makes a number safe to cite also makes its page easier to
+   find.
+4. **Reranking *hurts* the stronger embedder here** (`qwen3` 0.962 → 0.865), while clearly
+   helping the weaker one. With n=13 that is 1–2 questions and must not be over-read, but
+   it is the opposite of the usual assumption and is reported rather than hidden.
 
-Caveat, stated plainly: **n = 13**. A single question is worth 0.077 recall, so
-differences under about 0.15 here are not resolvable. These numbers justify the pipeline
-*shape*; they are too small to crown an embedding model.
+**The default is still hybrid + cross-encoder rerank on `bge-m3`**, for two reasons that
+the table alone does not show: the cross-encoder supplies the absolute relevance score
+that guard G1 needs (a dense cosine has no such scale), and it is the configuration that
+behaves consistently across both embedders. `RAG_EMBED_MODEL=qwen3-0.6b` switches index.
+
+Caveat, stated plainly: **n = 13**. One question is worth 0.077 recall, so differences
+under about 0.15 are not resolvable. These numbers justify the pipeline *shape*; they are
+too small to crown an embedding model.
 
 ### B. End-to-end behaviour
 
@@ -315,32 +327,57 @@ carries the *standalone* 489,270, not the consolidated 568,154.)
 
 ---
 
-## 7. Adding another company (no code change)
+## 7. Adding another company — drop the PDF and run the offline pipeline
 
-The code contains **zero** company names in its logic — verified by an AST scan that
-ignores comments and docstrings. The corpus is defined entirely by configuration, so
-adding a sixth report takes two steps:
+```bash
+cp some-company-annual-report.pdf DOCs/
+./run.sh all        # discover -> ingest -> chunk -> index -> metrics -> guards -> evals
+```
 
-1. Drop the PDF in `DOCs/`.
-2. Add an entry to [`config/sources.yaml`](config/sources.yaml): company, file,
-   report title, fiscal year, URL, download date, and `inr_unit` (whether its financial
-   statements print ₹ crore or ₹ million).
+That is the whole procedure. `offline/discover.py` runs first, finds any PDF in `DOCs/`
+that is not yet in the register, infers what it needs and merges an entry into
+[`config/sources.yaml`](config/sources.yaml). Existing entries, including hand-edits, are
+never overwritten.
 
-Then `./run.sh all`. Everything else follows automatically:
+**What is inferred, and how reliable it is.** Measured by deleting the whole register and
+rebuilding it from the five PDFs alone:
+
+| field | result | how |
+|---|---|---|
+| `inr_unit` (₹ crore vs ₹ million) | **5/5 correct** | counts the unit declared on every page carrying a financial statement, and takes the majority |
+| `fiscal_year` | **5/5 correct** | "year ended March 31, 2026" is weighted highest; a "2025-26" span is read as the year it *ends* in |
+| `company` | 3/5 exact, 2/5 a faithful abbreviation | the name that is both frequent on the cover pages **and** present in the filename |
+
+`inr_unit` is the field that matters most — mislabelling ₹ million as ₹ crore overstates a
+company tenfold — and it is the one that is fully data-driven, so it is also the one the
+discovery step is most careful about.
+
+The two inexact names are worth explaining, because they are not really errors: those
+cover pages genuinely print **"LTM"** and **"TechM"**, so discovery reports what the
+document says. Reaching deeper into the report for a "fuller" name was tried and was
+*worse* — it returned group subsidiaries ("Infosys Singapore Pte", "HCLTech Career
+Shaper"), because the statutory pages name every entity in the group. So the inferred
+name is printed prominently for review, and a wrong label is cosmetic: it changes how
+citations read, not whether they are correct.
+
+Everything downstream follows automatically:
 
 * the retriever gains a company branch and a quota slot;
 * the answerer's prompt regenerates its unit-convention paragraph from the register, so
-  the model is told the new company's unit rather than guessing it;
-* the chart extracts all five metrics for it and verifies them the same five ways;
+  the model is *told* the new company's unit instead of guessing it;
+* the chart extracts every metric for it and verifies them the same five ways;
 * the UI's example questions and company filters update themselves;
-* the unit cross-check (V5) starts policing the new company's figures.
+* scope detection accepts it immediately — and because scope is an allowlist derived from
+  the register, a company that *used* to be out of scope becomes answerable the moment its
+  report is added, with no list to update;
+* three offline guardrails check that the register and the built corpus agree in both
+  directions, so a renamed company or an unregistered PDF fails loudly rather than
+  silently.
 
 Only the *evaluation* needs human input, because ground truth cannot be inferred: add
 questions to `offline/eval/gold_questions.json` with an `anchors` entry naming the
-defining figure, and `build_gold_pages.py` will find every page that carries it.
-
-Metrics are configuration too — `config/metrics.yaml` — so a new metric needs no code
-either.
+defining figure, and `build_gold_pages.py` finds every page carrying it. The system works
+without this; you just have no measurement of it.
 
 ## 8. Repository layout
 

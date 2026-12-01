@@ -124,6 +124,31 @@ class Retriever:
         top = top[np.argsort(-sims[top])]
         return [(allowed[j], float(sims[j])) for j in top]
 
+    # Comparative framing is about the QUESTION, not about any company's pages.
+    # "Which company reports the highest attrition rate?" run per branch becomes
+    # "<Company> which company reports the highest attrition rate", and the
+    # meta-wording swamps the metric: measured, that retrieved the attrition
+    # figure for 1 of 5 companies even at top_k=20, so the answerer could only
+    # have guessed a ranking. Stripping the framing leaves "<Company> reports
+    # attrition rate", which is what each branch should actually look for.
+    _COMPARATIVE_RE = [
+        re.compile(p, re.I) for p in (
+            r"\b(which|whichever)\s+(of\s+the\s+)?(\w+\s+)?(company|companies|firm|firms|report|reports|one)\b",
+            r"\b(the\s+)?(highest|lowest|best|worst|most|least|largest|smallest|top|bottom)\b",
+            r"\b(across|among|between)\s+(the\s+)?(\w+\s+)?(companies|firms|reports)\b",
+            r"\b(all|each|every|any)\s+(of\s+the\s+)?(\w+\s+)?(companies|firms|reports)\b",
+            r"\bcompare\s+(the\s+)?(\w+\s+)?(companies|firms|reports)\b",
+            r"\b(five|three|four)\s+(companies|firms|reports)\b",
+        )
+    ]
+
+    def _strip_comparative_framing(self, question: str) -> str:
+        q = question
+        for rx in self._COMPARATIVE_RE:
+            q = rx.sub(" ", q)
+        q = re.sub(r"\s{2,}", " ", q).strip(" ,;?.")
+        return q or question
+
     def _focus_query(self, question: str, company: str, others: list[str]) -> str:
         """Query for one company's branch, with the OTHER companies' names removed.
 
@@ -144,6 +169,7 @@ class Retriever:
         q = re.sub(r"[,\s]{2,}", " ", q)
         q = re.sub(r"\s+([.?!,])", r"\1", q)
         q = re.sub(r"\s{2,}", " ", q).strip(" ,;")
+        q = self._strip_comparative_framing(q)
         return f"{company} {q}" if company.lower() not in q.lower() else q
 
     def _branch(self, variants: list[str], qvecs, company: str | None, k: int):
@@ -202,7 +228,9 @@ class Retriever:
             elif multi:
                 base = self._focus_query(question, comp, [c for c in branches if c and c != comp])
             else:
-                base = f"{comp} {question}" if comp.lower() not in question.lower() else question
+                stripped = self._strip_comparative_framing(question)
+                base = (f"{comp} {stripped}"
+                        if comp.lower() not in stripped.lower() else stripped)
             branch_variants.append(expand_query(base))
 
         # encode every variant of every branch in a single batched call

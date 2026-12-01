@@ -20,6 +20,7 @@ step="${1:-all}"
 model="${2:-}"
 
 # ---- offline ---------------------------------------------------------------
+discover()  { python offline/discover.py; }
 ingest()    { python offline/ingest.py; }
 chunk()     { python offline/chunker.py; }
 index()     { python offline/index_build.py ${model:+"$model"}; }
@@ -43,6 +44,7 @@ guards() {
 app()       { streamlit run ui/app.py; }
 
 case "$step" in
+  discover)   discover ;;
   ingest)     ingest ;;
   chunk)      chunk ;;
   index)      index ;;
@@ -56,14 +58,14 @@ case "$step" in
   eval)       eval_retr; eval_ans ;;
   app)        app ;;
   all)
-    ingest; chunk; index; metrics
+    discover; ingest; chunk; index; metrics
     guards
     eval_retr; eval_ans
     echo "Build complete. Start the UI with: ./run.sh app"
     ;;
   *)
     echo "unknown step: $step"
-    echo "steps: all | ingest | chunk | index [model] | gold | metrics | guards |"
+    echo "steps: all | discover | ingest | chunk | index [model] | gold | metrics | guards |"
     echo "       eval | eval-retrieval | eval-answers | calibrate | providers | app"
     exit 1 ;;
 esac

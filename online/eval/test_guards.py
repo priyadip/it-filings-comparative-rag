@@ -21,8 +21,9 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from offline.settings import COMPANIES
-from online.guards import (out_of_scope_intent, unknown_organisations,
-                           verify_quote)
+from online.guards import (CORPUS_WIDE, IN_SCOPE, OUT_OF_SCOPE,
+                           is_corpus_wide, out_of_scope_intent,
+                           scope_decision, verify_quote)
 
 GOLD = Path(__file__).resolve().parents[2] / "offline" / "eval" / "gold_questions.json"
 FAILURES: list[str] = []
@@ -41,27 +42,42 @@ def test_scope_guards() -> None:
 
     # Every unanswerable question must be caught by one of the two scope guards.
     for q in gold["unanswerable"]:
-        caught = bool(unknown_organisations(q["question"])) or bool(
-            out_of_scope_intent(q["question"]))
+        caught = (scope_decision(q["question"])[0] == OUT_OF_SCOPE
+                  or bool(out_of_scope_intent(q["question"])))
         check(f"{q['id']} refused by a scope guard", caught, q["question"][:58])
 
     # ...and no answerable question may be caught by either.
     for q in gold["answerable"]:
         intent = out_of_scope_intent(q["question"])
-        foreign = unknown_organisations(q["question"])
-        check(f"{q['id']} NOT falsely refused", not intent and not foreign,
-              (intent or str(foreign))[:60] if (intent or foreign) else "")
+        decision = scope_decision(q["question"])[0]
+        check(f"{q['id']} NOT falsely refused",
+              not intent and decision != OUT_OF_SCOPE,
+              (intent or decision)[:60] if (intent or decision == OUT_OF_SCOPE) else "")
 
-    # The allowlist must catch an organisation it has never been told about.
-    for fake in ("Acme Technologies", "Globex Consulting", "Initech"):
-        check(f"an unlisted organisation ({fake}) is detected",
-              bool(unknown_organisations(f"How many employees does {fake} have?")))
-    # ...and must not mistake report vocabulary for a company.
-    for phrase in ("What does Ind AS require per the Board of Directors report?",
-                   "Compare revenue by geography in North America and Europe",
-                   "What is the EBITDA margin per the Management Discussion and Analysis?"):
-        check("report vocabulary is not mistaken for a company",
-              not unknown_organisations(phrase), phrase[:50])
+    # Scope is inverted, so a company the system was never told about is
+    # refused simply because it is not in the register. These names appear in
+    # no list anywhere in the project.
+    for fake in ("Acme Technologies", "Globex Consulting", "Initech",
+                 "Cognizant", "Capgemini", "Tata Consultancy Services"):
+        check(f"an unknown company ({fake}) is out of scope",
+              scope_decision(f"How many employees does {fake} have?")[0] == OUT_OF_SCOPE)
+
+    # A question about the corpus as a whole must still be answered.
+    for q in ("Which company reports the highest attrition?",
+              "Compare the five companies on operating margin.",
+              "Which of the reports discloses the largest headcount?",
+              "What is the lowest margin across the companies?"):
+        check("a corpus-wide question is not refused",
+              scope_decision(q)[0] == CORPUS_WIDE, q[:52])
+
+    # Report vocabulary must not be mistaken for a company - with a named
+    # company present these resolve in-scope, and the old vocabulary list is gone.
+    co = COMPANIES[0]
+    for phrase in (f"What does Ind AS require of {co} per the Board of Directors report?",
+                   f"Compare {co} revenue by geography in North America and Europe",
+                   f"What is {co}'s EBITDA margin per the Management Discussion and Analysis?"):
+        check("report vocabulary does not break scope detection",
+              scope_decision(phrase)[0] == IN_SCOPE, phrase[:50])
 
     # The period rule must stay generous: reports print multi-year tables.
     co = COMPANIES[0]

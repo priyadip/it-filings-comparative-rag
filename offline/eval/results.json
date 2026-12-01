@@ -1,0 +1,79 @@
+[
+  {
+    "config": "bm25-only",
+    "n": 13,
+    "MRR": 0.644,
+    "secs/q": 0.02,
+    "recall@1": 0.462,
+    "recall@3": 0.846,
+    "recall@5": 0.923,
+    "recall@8": 0.923,
+    "recall@20": 0.923
+  },
+  {
+    "config": "dense-only [bge-m3]",
+    "n": 13,
+    "MRR": 0.896,
+    "secs/q": 1.07,
+    "recall@1": 0.846,
+    "recall@3": 0.923,
+    "recall@5": 0.923,
+    "recall@8": 1.0,
+    "recall@20": 1.0
+  },
+  {
+    "config": "hybrid RRF [bge-m3]",
+    "n": 13,
+    "MRR": 0.817,
+    "secs/q": 0.09,
+    "recall@1": 0.692,
+    "recall@3": 0.923,
+    "recall@5": 0.923,
+    "recall@8": 1.0,
+    "recall@20": 1.0
+  },
+  {
+    "config": "hybrid+rerank [bge-m3]",
+    "n": 13,
+    "MRR": 0.923,
+    "secs/q": 1.35,
+    "recall@1": 0.846,
+    "recall@3": 1.0,
+    "recall@5": 1.0,
+    "recall@8": 1.0,
+    "recall@20": 1.0
+  },
+  {
+    "config": "dense-only [qwen3-0.6b]",
+    "n": 13,
+    "MRR": 0.962,
+    "secs/q": 0.59,
+    "recall@1": 0.923,
+    "recall@3": 1.0,
+    "recall@5": 1.0,
+    "recall@8": 1.0,
+    "recall@20": 1.0
+  },
+  {
+    "config": "hybrid RRF [qwen3-0.6b]",
+    "n": 13,
+    "MRR": 0.881,
+    "secs/q": 0.08,
+    "recall@1": 0.846,
+    "recall@3": 0.846,
+    "recall@5": 1.0,
+    "recall@8": 1.0,
+    "recall@20": 1.0
+  },
+  {
+    "config": "hybrid+rerank [qwen3-0.6b]",
+    "n": 13,
+    "MRR": 0.865,
+    "secs/q": 0.95,
+    "recall@1": 0.769,
+    "recall@3": 0.923,
+    "recall@5": 1.0,
+    "recall@8": 1.0,
+    "recall@20": 1.0
+  }
+]

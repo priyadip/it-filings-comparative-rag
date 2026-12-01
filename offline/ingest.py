@@ -104,8 +104,17 @@ def ingest_one(src: dict) -> list[dict]:
 
 
 def main() -> None:
+    # Register anything newly dropped into DOCs/ first, so adding a company is
+    # "put the PDF there and run the offline pipeline" with no config edit.
+    from offline import discover
+    discover.main()
+    import importlib
+    from offline import settings as _s
+    importlib.reload(_s)
+    sources = _s.SOURCES
+
     all_pages: list[dict] = []
-    for src in SOURCES:
+    for src in sources:
         print(f"[ingest] {src['company']} <- {src['file']}", flush=True)
         pages = ingest_one(src)
         flagged = sum(p["low_coverage"] for p in pages)

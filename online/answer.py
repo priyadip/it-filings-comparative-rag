@@ -39,8 +39,8 @@ from offline.settings import (COMPANIES, CONTEXT_CHAR_BUDGET,
                               CONTEXT_CHUNK_CHARS, CONTEXT_TOP, INR_UNIT)
 from online import client
 from online.extractive import extractive_answer
-from online.guards import (out_of_scope_intent, unknown_organisations,
-                           verify_quote)
+from online.guards import (CORPUS_WIDE, OUT_OF_SCOPE, out_of_scope_intent,
+                           scope_decision, verify_quote)
 from online.schemas import GroundedAnswer
 from online.settings import ABSTAIN_RERANK_SCORE
 
@@ -62,6 +62,10 @@ def unit_convention_lines() -> str:
     return ("   The reports do NOT all use the same unit (1 crore = 10 million):\n"
             + "\n".join(parts) + "\n")
 
+
+SUPERLATIVE_RE = re.compile(
+    r"\b(highest|lowest|best|worst|most|least|largest|smallest|top|bottom|"
+    r"greater than|more than|less than|outperform\w*|leads|leading)\b", re.I)
 
 NOT_FOUND_MSG = (
     "Not found in the reports. The retrieved pages of the annual reports in scope do not "
@@ -86,7 +90,12 @@ Hard rules:
    values. Financial statements show the current and prior year side by side - use the year
    ended March 31, 2026 unless asked otherwise. Units live in the caption above the table.
 7. Attach [S1]-style markers to each claim in `answer`.
-8. Use `per_company` only for questions that compare companies."""
+8. Use `per_company` only for questions that compare companies.
+9. SUPERLATIVES. Do not say "highest", "lowest", "best", "most" or "least" unless you have
+   quoted a figure for EVERY company being compared and listed each in `per_company`. If you
+   can only evidence some of them, give the figures you have, name which companies you could
+   not evidence, and say the ranking is therefore incomplete. A superlative drawn from one
+   citation is a guess, not an answer."""
 
 
 SYSTEM = SYSTEM_TEMPLATE.format(unit_conventions=unit_convention_lines())
@@ -123,7 +132,34 @@ def build_context(chunks: list[dict], max_total_chars: int = CONTEXT_CHAR_BUDGET
 # ------------------------------------------------------------------------- answer
 def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TOP,
                     do_rerank: bool = True, allow_extractive: bool = True) -> dict:
-    chunks, diag = retriever.search(question, top_k=top_k, do_rerank=do_rerank)
+    # G0 runs FIRST, because its outcome decides how to retrieve. An
+    # out-of-scope question should not cost a retrieval at all, and a
+    # corpus-wide one ("which company reports the highest attrition?") must fan
+    # out across every company rather than search one undifferentiated pool -
+    # measured: as a single branch it scored -2.96 and was wrongly refused by
+    # G1, because no single passage answers a question about all five reports.
+    why_intent = out_of_scope_intent(question)
+    decision, named = scope_decision(question)
+
+    if why_intent or decision == OUT_OF_SCOPE:
+        guard = "G0b-out-of-scope-intent" if why_intent else "G0-out-of-scope"
+        message = ("Not found in the reports. " + why_intent) if why_intent else (
+            "Not found in the reports. This question does not refer to any of the annual "
+            "reports in this corpus, which cover: " + ", ".join(COMPANIES) + ". If you meant "
+            "one of them, name it; for a question about all of them, phrase it as a "
+            "comparison (for example \"which company reports the highest attrition?\")."
+        )
+        return {
+            "question": question, "not_found": True, "extractive": False,
+            "answer": message, "citations": [], "per_company": [], "caveats": [],
+            "retrieved": [],
+            "diagnostics": {"guard": guard, "provider": None, "scope": decision,
+                            "targets": named, "max_rerank": float("-inf"), "n_cands": 0},
+        }
+
+    companies = COMPANIES if decision == CORPUS_WIDE else None
+    chunks, diag = retriever.search(question, top_k=top_k, companies=companies,
+                                    do_rerank=do_rerank)
     out: dict = {
         "question": question,
         "not_found": True,
@@ -150,32 +186,7 @@ def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TO
         "diagnostics": {**diag, "guard": None, "provider": None},
     }
 
-    # G0b -----------------------------------------------------------------
-    why_intent = out_of_scope_intent(question)
-    if why_intent:
-        out["diagnostics"]["guard"] = "G0b-out-of-scope-intent"
-        out["answer"] = "Not found in the reports. " + why_intent
-        return out
-
-    # G0 ------------------------------------------------------------------
-    # Allowlist: anything organisation-shaped that is not in the source register
-    # is out of scope. No list of competitors is kept anywhere.
-    foreign = unknown_organisations(question)
-    in_scope = detect_companies(question)
-    if foreign and not in_scope:
-        out["diagnostics"]["guard"] = "G0-out-of-scope-company"
-        out["answer"] = (
-            "Not found in the reports. This question names "
-            + ", ".join(foreign)
-            + ", which is not among the reports in this corpus. The reports in scope are: "
-            + ", ".join(COMPANIES) + "."
-        )
-        return out
-    if foreign:
-        out["caveats"] = [
-            "The question also names " + ", ".join(foreign)
-            + ", which is not in the corpus; only the in-scope companies are answered."
-        ]
+    out["diagnostics"]["scope"] = decision
 
     # G1 ------------------------------------------------------------------
     if not chunks or diag["max_rerank"] < ABSTAIN_RERANK_SCORE:
@@ -276,6 +287,27 @@ def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TO
             "caveats": (out.get("caveats") or []) + list(parsed.caveats),
         }
     )
+    # A superlative is only honest if every compared company was evidenced.
+    # Measured failure: "which company reports the highest attrition rate?"
+    # answered "HCLTech, at 12.5%" from a single citation, when Wipro discloses
+    # 13.8% and LTIMindtree 13.3%. The model is instructed not to do this; this
+    # check enforces it regardless of whether it complies.
+    compared = COMPANIES if out["diagnostics"].get("scope") == CORPUS_WIDE else (
+        out["diagnostics"].get("targets") or [])
+    if len(compared) > 1 and SUPERLATIVE_RE.search(out["answer"]):
+        evidenced = {pc["company"] for pc in out["per_company"]}
+        evidenced |= {c["company"] for c in out["citations"]}
+        missing = [c for c in compared if c not in evidenced]
+        if missing:
+            out["caveats"].append(
+                "Ranking is incomplete: no figure was retrieved for "
+                + ", ".join(missing)
+                + ", so the comparison covers only "
+                + ", ".join(c for c in compared if c in evidenced)
+                + ". Treat any 'highest' or 'lowest' claim as provisional."
+            )
+            out["diagnostics"]["incomplete_ranking"] = missing
+
     out["diagnostics"]["guard"] = "passed"
     return out
 

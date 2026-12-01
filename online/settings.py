@@ -96,7 +96,6 @@ if "local" in PROVIDERS and os.environ.get("RAG_LOCAL_MODEL"):
 ABSTAIN_RERANK_SCORE = float(_g["abstain"]["rerank_logit_threshold"])
 MIN_QUOTE_CHARS = int(_g["quote_verification"]["min_quote_chars"])
 TOKEN_OVERLAP_THRESHOLD = float(_g["quote_verification"]["token_overlap_threshold"])
-SCOPE_MODE: str = _g["scope"].get("mode", "allowlist")
-NON_ENTITY_TERMS: set[str] = {t.lower() for t in _g["scope"]["non_entity_terms"]}
+SCOPE_MODE: str = _g["scope"].get("mode", "inverted_allowlist")
 YEAR_MIN = int(_g["period"]["min_fiscal_year"])
 YEAR_MAX = int(_g["period"]["max_fiscal_year"])

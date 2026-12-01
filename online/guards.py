@@ -4,8 +4,9 @@ These run on every query, so they live in the runtime package; their test
 suites live in `online/eval/test_guards.py`, and their thresholds and word
 lists in `config/guardrails.yaml`.
 
-  G0   out-of-scope **company** - the question is about a company whose report
-       is not in the corpus. Refused by name.
+  G0   scope - the question must name a report in the register, or be
+       explicitly about the whole corpus. Anything else is out of scope. No
+       list of outside companies exists anywhere; see the note below.
   G0b  out-of-scope **intent** - share-price prediction, news/broker
        commentary, investment advice, or a period the reports cannot cover.
   G1   low relevance - the best cross-encoder logit is below threshold.
@@ -24,103 +25,70 @@ from __future__ import annotations
 
 import re
 
-from offline.settings import COMPANIES, COMPANY_ALIASES
-from online.settings import (MIN_QUOTE_CHARS, NON_ENTITY_TERMS,
-                             TOKEN_OVERLAP_THRESHOLD, YEAR_MAX, YEAR_MIN)
+from offline.retriever import detect_companies
+from online.settings import (MIN_QUOTE_CHARS, TOKEN_OVERLAP_THRESHOLD,
+                             YEAR_MAX, YEAR_MIN)
 
-# ------------------------------------------------------------------ G0: company
-# ALLOWLIST. The corpus defines scope: the companies in config/sources.yaml and
-# their aliases are in; any other organisation named in a question is out.
+# ------------------------------------------------------------------ G0: scope
+# Decided by INVERSION, which needs no list of companies and no vocabulary list.
+# A question either names a report in the register, or is explicitly about the
+# whole corpus, or it is out of scope. Nothing has to *recognise* an outside
+# company: a name that is not in the register simply fails to match, so an
+# unknown company is refused by construction - including one nobody anticipated.
 #
-# This replaced a hand-written list of competitors, which was wrong twice over:
-# it could never be complete, so an unlisted peer slipped straight through; and
-# it would have broken on the first report ADDED to the corpus - putting TCS's
-# annual report in DOCs/ would have left "TCS" permanently refused. There is now
-# no company name in this file, in any config, or anywhere in the code.
-def known_company_tokens() -> set[str]:
-    """Every alias of every in-scope company, lower-cased."""
-    known: set[str] = set()
-    for company, aliases in COMPANY_ALIASES.items():
-        known.add(company.lower())
-        known.update(a.lower() for a in aliases)
-    for company in COMPANIES:
-        known.update(company.lower().split())
-    return known
+# Three earlier designs were built and measured before this one (all in
+# notes/FAILED_ATTEMPTS.md):
+#   * a list of ~28 competitors - never complete, and it inverts the moment a
+#     report is ADDED: adding TCS's report would leave "TCS" refused;
+#   * a 273-word generic-vocabulary list used to tell an organisation from
+#     report jargon - it worked, but it was the same brittleness in a new coat,
+#     and shrinking it introduced false alarms ("and" inside "North America and
+#     Europe" turns out to be load-bearing);
+#   * a NER model - missed a real competitor ("Cognizant"), split "Infosys" into
+#     subword fragments, and tagged "Ind AS" and "Board of Directors" as ORGs;
+#   * corpus document frequency - anti-correlated: outside companies appear in
+#     3-5 of the five reports as clients, partners and auditors ("Oracle" 5/5),
+#     while an in-scope company appears in 1 ("HCLTech" 1/5).
+# Question SHAPES that are legitimately about the corpus as a whole rather than
+# a named company. These are regexes, so they live here rather than in YAML:
+# they are code, and they are covered by online/eval/test_guards.py.
+_CORPUS_WIDE_RE = [
+    re.compile(p, re.I) for p in (
+        # "which company ...", "which of the five reports ..."
+        r"\b(which|whichever)\b(?:\s+\w+){0,3}?\s*"
+        r"\b(company|companies|firm|firms|report|reports|one)\b",
+        # "all of the companies", "each report", "any of the five firms"
+        r"\b(all|each|every|any)\s+(of\s+the\s+)?(\w+\s+)?(companies|firms|reports)\b",
+        # "across the companies", "among the reports"
+        r"\b(across|among|between)\s+(the\s+)?(\w+\s+)?(companies|firms|reports)\b",
+        # "the highest margin of the companies", "most employees of any firm"
+        r"\b(highest|lowest|best|worst|most|least|largest|smallest|top)\b"
+        r"(?:\s+\w+){0,6}?\s*\b(company|companies|firms|reports)\b",
+        # "compare the five companies"
+        r"\bcompare\s+(the\s+)?(\w+\s+)?(companies|firms|reports)\b",
+        # "the reports in scope", "the companies compared"
+        r"\b(companies|firms|reports)\s+(in\s+scope|compared|covered)\b",
+    )
+]
+
+IN_SCOPE = "in_scope"
+CORPUS_WIDE = "corpus_wide"
+OUT_OF_SCOPE = "out_of_scope"
 
 
-# A capitalised run of words, or an ALL-CAPS acronym: the shape an organisation
-# name takes in a question. Possessives are stripped by the caller.
-ENTITY_SPAN_RE = re.compile(
-    r"\b(?:[A-Z][A-Za-z&.\-]*(?:\s+(?:of|and|&)?\s*[A-Z][A-Za-z&.\-]*)*)\b")
+def is_corpus_wide(question: str) -> bool:
+    """Is this question about the corpus as a whole rather than a named company?"""
+    return any(rx.search(question) for rx in _CORPUS_WIDE_RE)
 
 
-# longest first, so "north america" is removed before "america"
-_MULTIWORD_TERMS = sorted((t for t in NON_ENTITY_TERMS if " " in t),
-                          key=len, reverse=True)
-
-
-def _strip_possessive(s: str) -> str:
-    return re.sub(r"[’']s?$", "", s).strip(" .,:;?!")
-
-
-def _is_known(span: str, known: set[str]) -> bool:
-    low = _strip_possessive(span).lower()
-    if low in known or low.replace(" ", "") in {k.replace(" ", "") for k in known}:
-        return True
-    # a span like "Tech Mahindra's FY26" may carry trailing noise; check its words
-    words = [w for w in low.split() if w]
-    return bool(words) and all(w in known or w in NON_ENTITY_TERMS for w in words)
-
-
-def unknown_organisations(question: str) -> list[str]:
-    """Organisation-looking names in the question that are NOT in the corpus.
-
-    Conservative by construction: a span is only reported when every one of its
-    words is unknown to both the source register and the generic report/finance
-    vocabulary in config/guardrails.yaml. That keeps "Ind AS", "North America",
-    "Board of Directors" and the like from being mistaken for companies.
-    """
-    known = known_company_tokens()
-    out: list[str] = []
-    for m in ENTITY_SPAN_RE.finditer(question):
-        span = _strip_possessive(m.group(0))
-        if not span or len(span) < 2:
-            continue
-        low = span.lower()
-        if low in NON_ENTITY_TERMS or _is_known(span, known):
-            continue
-        # Remove multi-word generic phrases first ("north america", "ind as",
-        # "board of directors"), otherwise a span that joins two of them looks
-        # like an unknown name.
-        stripped = low
-        for phrase in _MULTIWORD_TERMS:
-            stripped = stripped.replace(phrase, " ")
-        words = [w for w in re.split(r"\s+", stripped) if w]
-        if any(w in known for w in words):          # mentions one of ours
-            continue
-        if not words or all(w in NON_ENTITY_TERMS for w in words):
-            continue
-        core = [w for w in words if w not in NON_ENTITY_TERMS]
-        if not core:
-            continue
-        candidate = " ".join(core)
-        if candidate in known:
-            continue
-        # `core` is what made this span unknown; the full span is what the
-        # refusal message should name back to the user.
-        out.append(_strip_possessive(span))
-    # de-duplicate, keep order
-    seen, uniq = set(), []
-    for x in out:
-        if x.lower() not in seen:
-            seen.add(x.lower())
-            uniq.append(x)
-    return uniq
-
-
-def display_name(name: str) -> str:
-    """Render a detected name as-is; acronyms are already upper-case."""
-    return name
+def scope_decision(question: str) -> tuple[str, list[str]]:
+    """-> (IN_SCOPE | CORPUS_WIDE | OUT_OF_SCOPE, companies named)."""
+    named = detect_companies(question)
+    if named:
+        return IN_SCOPE, named
+    if is_corpus_wide(question):
+        return CORPUS_WIDE, []
+    return OUT_OF_SCOPE, []
 
 
 # ------------------------------------------------------------------- G0b: intent
