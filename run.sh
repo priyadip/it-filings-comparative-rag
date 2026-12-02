@@ -34,11 +34,26 @@ calibrate() { python online/eval/calibrate_threshold.py; }
 providers() { python online/client.py; }
 
 # ---- guardrails (cheap; no LLM) -------------------------------------------
+# Run every suite even if an early one fails, then report and exit non-zero.
+# `set -e` alone aborted at the first failure, hiding the state of the rest.
 guards() {
-  python offline/eval/test_offline_guards.py
-  python online/eval/test_guards.py
-  python online/eval/test_aggregate.py
-  python ui/eval/test_ui_data.py
+  local failed=0 name
+  for name in offline/eval/test_offline_guards.py \
+              online/eval/test_guards.py \
+              online/eval/test_aggregate.py \
+              ui/eval/test_ui_data.py; do
+    echo "── $name"
+    if ! python "$name"; then
+      failed=$((failed + 1))
+      echo "   ^^ SUITE FAILED"
+    fi
+  done
+  echo
+  if [ "$failed" -gt 0 ]; then
+    echo "$failed guardrail suite(s) FAILED"
+    return 1
+  fi
+  echo "all guardrail suites passed"
 }
 
 # ---- ui --------------------------------------------------------------------

@@ -426,3 +426,24 @@ hypothetical.
     returns "83% of associates trust their manager" with an exact-verified
     quote from p.85. The information stays reachable; only the false comparison
     is gone.
+
+## The harness could report green while the guardrails failed
+
+38. **`pytest` reported "2 passed" with a guardrail deliberately broken.**
+    The suites record failures in a list and print a report, then exit non-zero
+    from `main()`. That works when run directly, but pytest collected the two
+    helpers named `test_scope_guards` / `test_quote_verification`, which return
+    `None` and therefore always pass. Proved it by inverting the quote-overlap
+    threshold: the direct run exited 1 while `pytest` said `2 passed in 0.10s`.
+    Anyone wiring this into CI with pytest would have had a permanently green
+    build over failing guardrails - worse than having no harness, because it
+    actively reassures.
+    Fixed by renaming those helpers to `check_*` so they are not collected, and
+    giving every suite one asserting entry point, `test_all_checks_pass()`,
+    which asserts `main() == 0`. Re-ran the same sabotage: pytest now reports
+    `1 failed` and names the two broken checks.
+
+39. **`run.sh guards` hid the state of every suite after the first failure.**
+    With `set -e` the script aborted on the first failing suite, so a single
+    offline failure told you nothing about online, ranking or UI. It now runs
+    all four, prints which failed, and returns non-zero with a count.

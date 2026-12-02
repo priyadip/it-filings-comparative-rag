@@ -160,5 +160,17 @@ def main() -> int:
     return 0
 
 
+def test_all_checks_pass() -> None:
+    """pytest entry point.
+
+    Without this, pytest either collected nothing from this file or collected
+    helpers that record failures in a list and therefore always "passed" - a
+    deliberately broken guard produced "2 passed" while the direct run exited 1.
+    A harness that can report green while the guardrails fail is worse than no
+    harness, so the suite is asserted as a whole.
+    """
+    assert main() == 0, "see the printed report above for the failing checks"
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

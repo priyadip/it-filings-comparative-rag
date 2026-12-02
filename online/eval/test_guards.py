@@ -36,7 +36,7 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 # --------------------------------------------------------------------- G0 / G0b
-def test_scope_guards() -> None:
+def check_scope_guards() -> None:
     print("G0 / G0b — scope")
     gold = json.loads(GOLD.read_text())
 
@@ -92,7 +92,7 @@ def test_scope_guards() -> None:
 
 
 # -------------------------------------------------------------------------- G2
-def test_quote_verification() -> None:
+def check_quote_verification() -> None:
     print("\nG2 — quote and number verification")
     chunk = ("Revenue from operations in the year ended 31 March 2026 increased by 11.2% "
              "to 130,144 crores from 117,055 crores in the year ended 31 March 2025, "
@@ -129,14 +129,26 @@ def test_quote_verification() -> None:
 
 
 def main() -> int:
-    test_scope_guards()
-    test_quote_verification()
+    check_scope_guards()
+    check_quote_verification()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} guardrail check(s) FAILED: {', '.join(FAILURES[:6])}")
         return 1
     print("all online guardrails passed")
     return 0
+
+
+def test_all_checks_pass() -> None:
+    """pytest entry point.
+
+    Without this, pytest either collected nothing from this file or collected
+    helpers that record failures in a list and therefore always "passed" - a
+    deliberately broken guard produced "2 passed" while the direct run exited 1.
+    A harness that can report green while the guardrails fail is worse than no
+    harness, so the suite is asserted as a whole.
+    """
+    assert main() == 0, "see the printed report above for the failing checks"
 
 
 if __name__ == "__main__":
