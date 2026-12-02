@@ -447,3 +447,36 @@ hypothetical.
     With `set -e` the script aborted on the first failing suite, so a single
     offline failure told you nothing about online, ranking or UI. It now runs
     all four, prints which failed, and returns non-zero with a count.
+
+## The harness found three more, including one it was written to prevent
+
+40. **`scope_declaration` mislabelled the pages where it mattered most.**
+    Financial-highlights tables print the consolidated and standalone columns
+    side by side - HCLTech's shows 1,30,144 beside 55,031, Infosys's 1,78,650
+    beside 1,48,819 - and the function asserted whichever scope it matched
+    first, hiding the other column. That is the same class of error it was
+    written to prevent, on the three pages most likely to produce it (HCLTech
+    p.129, Infosys p.33, LTIMindtree p.139). Found by a unit test, not by use.
+    The fix needed a second insight: raw word counts do not work, because
+    narrative prose drowns out the headers - LTIMindtree p.139 says
+    "consolidated" five times in sentences against one "Standalone" column
+    header, so counting picks the wrong answer. The signal is the two words as
+    **bare column headers**, each alone on its line. 14/14 pages correct, and
+    those pages now carry "both shown on this page" so the model is told to
+    pick a column instead of being told a single scope. 94 chunks carry the
+    warning.
+
+41. **The ranking path answered about five companies when three were named.**
+    "Compare the FY2026 revenue of Infosys, Wipro and HCLTech" returned all
+    five, because the A0 path ignored the companies the question named.
+    Answering more than was asked is its own kind of wrong answer. The named
+    companies are now passed through and the ranking is restricted to them.
+
+42. **The ranking display mixed units and read backwards.**
+    It showed each figure as printed, so the ranking listed "Wipro 926,240 INR
+    million" beside "HCLTech 1,30,144 INR crore" - which reads as though Wipro
+    is the larger company. The ordering underneath was correct (926,240 million
+    IS 92,624 crore), but the presentation inverted it, which is no better than
+    being wrong. Every ranked value is now stated in the chart's single unit
+    with the printed figure beside it for traceability, and the printed form is
+    suppressed when it differs only in digit grouping.

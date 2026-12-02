@@ -38,7 +38,8 @@ providers() { python online/client.py; }
 # `set -e` alone aborted at the first failure, hiding the state of the rest.
 guards() {
   local failed=0 name
-  for name in offline/eval/test_offline_guards.py \
+  for name in offline/eval/test_units.py \
+              offline/eval/test_offline_guards.py \
               online/eval/test_guards.py \
               online/eval/test_aggregate.py \
               ui/eval/test_ui_data.py; do

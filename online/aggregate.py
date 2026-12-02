@@ -128,7 +128,8 @@ def _rows(metric: str) -> list[dict]:
     return df.to_dict("records")
 
 
-def aggregate_answer(question: str, metric: str | None = None) -> dict | None:
+def aggregate_answer(question: str, metric: str | None = None,
+                     companies: list[str] | None = None) -> dict | None:
     """Answer a cross-company ranking question, or None if this path cannot.
 
     Returns the same shape as `answer_question` so callers need no special case.
@@ -137,6 +138,12 @@ def aggregate_answer(question: str, metric: str | None = None) -> dict | None:
     if not metric or metric not in METRICS:
         return None
     rows = _rows(metric)
+    # A question that names companies must be answered about THOSE companies.
+    # Without this, "compare Infosys, Wipro and HCLTech" returned all five -
+    # answering more than was asked, which is its own kind of wrong answer.
+    if companies:
+        wanted = {c.lower() for c in companies}
+        rows = [r for r in rows if str(r["company"]).lower() in wanted]
     if len(rows) < 2:
         return None
 
@@ -150,12 +157,36 @@ def aggregate_answer(question: str, metric: str | None = None) -> dict | None:
     how = direction(question)
     ordered = sorted(rows, key=lambda r: float(r["value"]), reverse=(how != "lowest"))
 
+    def _num(v: float) -> str:
+        return f"{v:,.2f}".rstrip("0").rstrip(".") if v % 1 else f"{int(v):,}"
+
     def fmt(r: dict) -> str:
+        """The comparable figure first, the figure as printed beside it.
+
+        Showing only the printed value made the ranking unreadable: "Wipro
+        926,240 INR million" listed beside "HCLTech 1,30,144 INR crore" reads as
+        though Wipro is the larger company, when 926,240 million IS 92,624
+        crore and the ordering underneath was correct. The comparison is stated
+        in one unit; the printed figure stays for traceability.
+        """
         printed = str(r["value_as_printed"]).strip()
-        u = str(r["unit"]).strip()
-        if not u or u in printed:
-            return printed
-        return f"{printed}{u}" if u == "%" else f"{printed} {u}"
+        pu = str(r["unit"]).strip()
+        printed_full = printed if (not pu or pu in printed) else (
+            f"{printed}{pu}" if pu == "%" else f"{printed} {pu}")
+        canon = f"{_num(float(r['value']))}{unit}" if unit == "%" else \
+            f"{_num(float(r['value']))} {unit}"
+        # Only show the printed form when it actually differs in substance.
+        # "1,78,650 INR crore" vs "178,650 INR crore" is the same number in
+        # Indian vs Western digit grouping, and repeating it is just noise.
+        same_unit = pu and (pu.lower() in unit.lower() or unit.lower() in pu.lower())
+        try:
+            same_value = abs(float(re.sub(r"[^\d.]", "", printed) or "nan")
+                             - float(r["value"])) < 0.005
+        except ValueError:
+            same_value = False
+        if same_unit and same_value:
+            return canon
+        return f"{canon} (printed {printed_full})"
 
     citations, per_company = [], []
     for i, r in enumerate(ordered, 1):
@@ -184,11 +215,12 @@ def aggregate_answer(question: str, metric: str | None = None) -> dict | None:
                   + "; ".join(f"{r['company']} {fmt(r)}" for r in ordered) + ".")
 
     caveats: list[str] = []
-    missing = [c for c in COMPANIES if c not in {r["company"] for r in rows}]
+    asked = companies or COMPANIES
+    missing = [c for c in asked if c not in {r["company"] for r in rows}]
     if missing:
         caveats.append(
             "No verified figure for " + ", ".join(missing)
-            + f", so the ranking covers only {len(rows)} of {len(COMPANIES)} reports.")
+            + f", so the ranking covers only {len(rows)} of {len(asked)} reports.")
     bases = {str(r["company"]): str(r.get("basis") or "") for r in rows}
     distinct = {b.lower() for b in bases.values() if b}
     if len(distinct) > 1:

@@ -136,7 +136,7 @@ def answer_question(question: str, retriever: Retriever, top_k: int = CONTEXT_TO
     # company at once: asked for the highest attrition it covered 3 of 5 and
     # picked one report's actuarial assumption range over its attrition rate.
     if wants_ranking(question) and len(named) != 1:
-        ranked = aggregate_answer(question)
+        ranked = aggregate_answer(question, companies=named or None)
         if ranked is not None:
             return ranked
 

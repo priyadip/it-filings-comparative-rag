@@ -69,19 +69,68 @@ ENTITY_RE = {"standalone": re.compile(r"(?i)\bthe Company\b"),
              "consolidated": re.compile(r"(?i)\bthe Group\b")}
 
 
+BOTH_SCOPES = "consolidated and standalone (both shown on this page)"
+
+# A combined highlights table announces itself with the two words as bare COLUMN
+# HEADERS, each on its own line. Counting every occurrence instead misses it,
+# because narrative prose on the same page ("on a consolidated basis, revenue
+# was ...") outnumbers the headers - on one page 5 to 1, which labelled a
+# two-column table "consolidated" and hid the standalone column.
+_BARE_SCOPE_LINE = re.compile(r"^[\s*_`~|:]*(standalone|consolidated)[\s*_`~|:]*$", re.I)
+
+
+def _bare_scope_headers(text: str) -> set[str]:
+    out: set[str] = set()
+    for line in text.splitlines():
+        m = _BARE_SCOPE_LINE.match(line)
+        if m:
+            out.add(m.group(1).lower())
+    return out
+
+
 def scope_declaration(md: str, raw: str = "") -> str:
-    """'standalone' / 'consolidated' / '' if the page does not say."""
+    """'standalone' / 'consolidated' / BOTH_SCOPES / '' if the page does not say.
+
+    BOTH matters as much as either. Financial-highlights tables routinely print
+    the consolidated and standalone columns side by side - HCLTech's shows
+    1,30,144 next to 55,031, Infosys's 1,78,650 next to 1,48,819 - and an
+    earlier version of this function labelled those pages with whichever word it
+    happened to match first, which is exactly the mislabel it was written to
+    prevent. Saying "both are shown here" warns the model to pick a column;
+    asserting one scope invites a 2-3x error.
+    """
     text = (md or "") + "\n" + (raw or "")
-    found = {m.group(1).lower() for m in SCOPE_HEADER_RE.finditer(text)}
-    if len(found) == 1:
-        return next(iter(found))
-    if not found:
-        n_co = len(ENTITY_RE["standalone"].findall(text))
-        n_gr = len(ENTITY_RE["consolidated"].findall(text))
-        if n_co >= 3 and n_gr == 0:
-            return "standalone"
-        if n_gr >= 3 and n_co == 0:
-            return "consolidated"
+    headers = {m.group(1).lower() for m in SCOPE_HEADER_RE.finditer(text)}
+    n_std = len(re.findall(r"(?i)\bstandalone\b", text))
+    n_con = len(re.findall(r"(?i)\bconsolidated\b", text))
+
+    # "both" is decided BEFORE any single header wins. A page can carry the
+    # heading "Consolidated Financial Statements" and still print a standalone
+    # column beside it - Infosys's highlights page mentions each scope about
+    # equally often - and trusting the heading there reintroduces the mislabel.
+    if len(headers) > 1:
+        return BOTH_SCOPES
+    if len(_bare_scope_headers(text)) > 1:          # side-by-side columns
+        return BOTH_SCOPES
+    if n_std and n_con and min(n_std, n_con) >= max(n_std, n_con) * 0.3:
+        return BOTH_SCOPES
+    if len(headers) == 1:
+        return next(iter(headers))
+    if n_std >= 3 and not n_con:
+        return "standalone"
+    if n_con >= 3 and not n_std:
+        return "consolidated"
+    if n_std and n_con:
+        return "standalone" if n_std > n_con else "consolidated"
+
+    # the entity-language fallback: "the Company" is the standalone entity,
+    # "the Group" the consolidated one. Only when it is lopsided.
+    c = len(ENTITY_RE["standalone"].findall(text))
+    g = len(ENTITY_RE["consolidated"].findall(text))
+    if c >= 3 and g == 0:
+        return "standalone"
+    if g >= 3 and c == 0:
+        return "consolidated"
     return ""
 
 

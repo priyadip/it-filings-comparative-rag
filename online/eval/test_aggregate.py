@@ -68,6 +68,28 @@ def main() -> int:
         check("a non-metric subject does not hijack a metric",
               match_metric(q) is None and aggregate_answer(q) is None, q[:48])
 
+    print("\nscoping and unit display")
+    # A question that names companies must answer about THOSE companies.
+    named = aggregate_answer("Compare the revenue of Infosys and Wipro",
+                             companies=["Infosys", "Wipro"])
+    check("a question naming companies ranks only those",
+          named is not None and len(named["per_company"]) == 2,
+          f"{len(named['per_company']) if named else 'None'} companies")
+
+    # The ranking must be legible in ONE unit. Showing only the printed figure
+    # listed "Wipro 926,240 INR million" beside "HCLTech 1,30,144 INR crore",
+    # which reads as though Wipro is larger - 926,240 million IS 92,624 crore.
+    rev = aggregate_answer("Which company has the highest revenue?")
+    vals = [pc["value"] for pc in rev["per_company"]]
+    check("every ranked value is stated in the chart's unit",
+          all("INR crore" in v for v in vals), str(vals[:2]))
+    check("a converted figure keeps its printed form for traceability",
+          any("printed" in v for v in vals))
+    pct = aggregate_answer("Which company has the highest attrition rate?")
+    check("a percentage is not cluttered with a redundant printed form",
+          not any("printed" in pc["value"] for pc in pct["per_company"]),
+          str([pc["value"] for pc in pct["per_company"]][:2]))
+
     print("\nanswer properties")
     for q in ("Which company has the highest attrition rate?",
               "Which company employs the most people?",
