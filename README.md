@@ -162,6 +162,44 @@ see *which* one fired.
 4. **G3 — fail closed.** If no citation survives G2, the prose is discarded and replaced
    with *"not found in the reports"*. An untraceable answer is treated as no answer.
 
+### Ranking questions take a different path (A0)
+
+"Which company has the highest attrition?" is not the same problem as "what was
+<company>'s revenue?". It needs the *same concept* for *every* company at once, and
+retrieval cannot guarantee that. Measured, it failed three different ways: refused
+outright as a single search (relevance −2.96); answered from one citation ("HCLTech,
+12.5%" when another report discloses 13.8%); and, with comparative framing stripped,
+covering 3 of 5 companies and picking one report's **actuarial assumption range
+(15.00%–25.09%)** over its 13.3% attrition rate — both are percentages on pages about
+employees, so no retrieval signal separates them.
+
+So ranking questions are answered from `data/metrics.csv` instead, where every value has
+already passed V1–V5, is normalised to one unit, and carries its page and quote — and
+**the ordering is computed in Python**. The model is never asked to compare numbers,
+which is both the step it is least reliable at and the easiest to check without it.
+
+```
+Which company has the highest attrition rate?
+  → Wipro 13.8% > LTIMindtree 13.3% > Infosys 12.6% > HCLTech 12.5% > Tech Mahindra 12.1%
+    [5 citations, one per company, each a verified page + quote]
+    ⚠ the companies scope this measure differently (IT-services-only LTM vs group-wide)
+```
+
+Routing is deliberately narrow, and had to be narrowed after it went wrong: matching
+keywords anywhere in the question sent *"which company's employees are most happy with
+their manager?"* to **headcount**, because the word "employees" appears in it — answering
+a different question confidently, which is worse than not answering. Only the **subject**
+of the comparison is matched now (the span after "highest"/"most"/…), with a stop-list for
+subjects that are plainly not tabled metrics. Anything unmappable falls through to
+retrieval, which can at least refuse honestly.
+
+A worked example of that honest refusal: *"which company's employees are most happy with
+their manager?"* abstains, because **only one** of the five reports discloses such a score
+(Wipro, "trust in manager (83%)", PDF p.85). A superlative over a sample of one is not a
+comparison. Asked directly — *"What does Wipro report about employee trust in their
+manager?"* — it returns 83% with an exact-verified quote. The information stays reachable;
+only the false comparison is gone.
+
 ### Why the threshold is not the refusal mechanism
 
 Calibrating the cross-encoder over the whole gold set
