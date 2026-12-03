@@ -562,6 +562,6 @@ charts, the evaluation harness and the Streamlit UI.
 
 ## 11. AI-assistant disclosure
 
-An AI coding assistant (Claude) was used while building this. What it was used for and
+An AI coding assistant was used while building this. What it was used for and
 how its output was **verified** is written up in `REPORT.md`; every dead end hit along
 the way is recorded in [`notes/FAILED_ATTEMPTS.md`](notes/FAILED_ATTEMPTS.md).

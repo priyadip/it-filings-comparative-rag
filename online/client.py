@@ -4,7 +4,7 @@ Two libraries do the heavy lifting so that this module contains no
 platform-specific branches:
 
   * **LiteLLM** speaks one OpenAI-shaped protocol to ~100 backends, so Groq,
-    Google AI Studio, NVIDIA NIM, OpenRouter, Anthropic, Bedrock or an
+    Google AI Studio, NVIDIA NIM, OpenRouter, Bedrock or an
     OpenAI-compatible vLLM server are all just a model string from YAML.
   * **Instructor** validates the reply against a Pydantic model and re-prompts
     the model with the validation error when it fails, so the grounding

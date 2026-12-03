@@ -30,9 +30,9 @@ company and by intent, because calibration proved a relevance threshold cannot s
 "TCS revenue" (+4.08) from answerable questions. (v) Five independent checks on every
 charted number.
 
-**6. AI-assistant support.** Claude (via Claude Code) wrote most of the code and
+**6. AI-assistant support.** An AI coding assistant was used for most of the code and
 documentation. It was verified by measurement rather than by reading: every design claim
-here is backed by a number in `eval/RESULTS.md`, and its own errors — a sigmoid mistaken for
+here is backed by a number in `eval/RESULTS.md`, and its errors — a sigmoid mistaken for
 logits, a unit guessed as crore instead of million, a retry backoff that turned HTTP 429s
 into fake refusals — were caught by probes and audits, not by inspection.
 
