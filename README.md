@@ -46,6 +46,21 @@ HCLTech and Infosys print ₹ crore, while LTIMindtree, Tech Mahindra and Wipro 
 
 ---
 
+## Learn the concepts
+
+New to this code, or revising for an interview? Start with
+**[`Learn.ipynb`](Learn.ipynb)**.
+
+It walks every concept in the project with the theory first and the file to open
+next to it: PDF parsing and why the layout engine, the five chunking strategies and
+the two caption bugs that cost 10x and 20%, sparse versus dense embeddings with the
+BM25 and cosine maths, RRF fusion and bi- versus cross-encoder reranking, the local
+and remote models with their dimensions, why Pydantic and LiteLLM earn their place,
+every evaluation metric used **and** the ones deliberately skipped (nDCG, MAP,
+RAGAS, BLEU, LLM-as-judge) with the reason, plus a short Streamlit primer. Every
+section ends with a one-paragraph interview answer, and all 18 code cells run
+against the real index.
+
 ## 2. Quick start
 
 ```bash

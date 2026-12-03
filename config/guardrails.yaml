@@ -28,7 +28,3 @@ scope:
     same brittleness in a new coat); a NER model (missed a real competitor and tagged ''Ind AS'' as an
     organisation); and corpus document frequency (anti-correlated - outside companies appear in 3-5 of
     the five reports as clients and auditors, while an in-scope company appears in 1).'
-  mode: inverted_allowlist
-  _patterns_note: The question-shape patterns that decide 'corpus-wide' are regexes, so they live in online/guards.py
-    where they are syntax-checked, commented and covered by online/eval/test_guards.py. YAML holds facts
-    and settings, not code.
